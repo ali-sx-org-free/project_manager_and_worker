@@ -58,7 +58,7 @@ export function WorkerAvatar({ worker, color, dock, target }: WorkerProps) {
     }
   });
 
-  const status = offline ? '离线' : target ? null : worker.busy_elsewhere ? '忙于其他项目' : '闲置';
+  const status = offline ? '離線' : target ? null : worker.busy_elsewhere ? '忙於其他項目' : '閒置';
   const shortName = worker.name.length > 16 ? `${worker.name.slice(0, 15)}…` : worker.name;
   const subParts = [status, worker.machine && worker.machine !== worker.name ? worker.machine : null].filter(Boolean);
   return (
@@ -167,9 +167,9 @@ export function PmAvatar({ position, reviewing }: { position: Vec3; reviewing: {
           dot={PM_COLOR}
           border="rgba(255,217,138,0.5)"
           lines={[
-            { text: 'PM · 项目管理员', size: 16, weight: 700 },
+            { text: 'PM · 項目管理員', size: 16, weight: 700 },
             {
-              text: reviewing.length ? `正在 review ${reviewing.length} 个交付` : '拆解 · review · 交付',
+              text: reviewing.length ? `正在 review ${reviewing.length} 個交付` : '拆解 · review · 交付',
               size: 12,
               color: reviewing.length ? purple : '#c9b98a',
             },

@@ -174,6 +174,9 @@ export class ConsoleServer {
           return;
         }
         for (const e of fresh) this.broadcast(e);
+        // 事件帶的是「當時」的 worker 狀態（回放要用）。實時畫面要以現在的名冊為準，
+        // 所以事件改過的 worker 都再補發一次現在的狀態，即使它這次同步沒有變化
+        const touched = new Set(fresh.flatMap((e) => (e.worker ? [e.worker.id] : [])));
         // 事件沒涵蓋到的變化（租約倒數、過期、標籤修正）用不入歷史的同步事件補上
         for (const t of snap.tasks) {
           const j = JSON.stringify(t);
@@ -190,7 +193,7 @@ export class ConsoleServer {
         }
         for (const w of snap.workers) {
           const j = JSON.stringify(w);
-          if (this.last.workers.get(w.id) !== j) this.broadcast({ id: 0, ts: now, type: 'worker_updated', message: '', worker_id: w.id, worker: w });
+          if (this.last.workers.get(w.id) !== j || touched.has(w.id)) this.broadcast({ id: 0, ts: now, type: 'worker_updated', message: '', worker_id: w.id, worker: w });
         }
         this.remember(snap);
         this.broadcastHub();

@@ -198,6 +198,10 @@ export class FakeGitHub {
   private route(method: string, u: URL, body: Record<string, unknown>, user: string, reply: (s: number, d?: unknown) => HttpResponse): HttpResponse {
     const p = u.pathname;
     const q = u.searchParams;
+    // 跟真 GitHub 一樣：Issue、留言、PR 的正文最多 65536 字元，超過就整個請求失敗
+    if ((method === 'POST' || method === 'PATCH') && typeof body.body === 'string' && body.body.length > 65536) {
+      return reply(422, { message: 'Validation Failed', errors: [{ resource: 'IssueComment', code: 'custom', field: 'body', message: 'body is too long (maximum is 65536 characters)' }] });
+    }
     if (p === '/user' && method === 'GET') return reply(200, { login: user });
     if (p === '/rate_limit') return reply(200, { resources: { core: { limit: 5000, remaining: 4999 } } });
     if ((p === '/user/repos' || /^\/orgs\/[^/]+\/repos$/.test(p)) && method === 'POST') {

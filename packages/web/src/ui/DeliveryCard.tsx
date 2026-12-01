@@ -1,37 +1,35 @@
-import { useEffect, useState } from 'react';
 import { extractStructuredResult, type TaskResult } from '@agent-pm/core';
-import { fmtTime } from '../theme.ts';
+import { fmtDateTime } from '../theme.ts';
 import { Markdown, renderInline } from './Markdown.tsx';
 
 export function DeliveryCard({
-  taskId,
   result,
   submitterName,
   prominent = false,
+  checked,
+  onToggle,
 }: {
-  taskId: string;
   result: TaskResult;
   submitterName?: string;
   /** 待 review 狀態下以置頂強調卡片樣式呈現 */
   prominent?: boolean;
+  /** 「需要你手動確認」各項有沒有勾。由側欄管理，批准時會把勾選結果寫進 review 意見 */
+  checked?: Record<number, boolean>;
+  /** 給了才能勾選；已經 review 過的交付只顯示清單 */
+  onToggle?: (index: number) => void;
 }) {
   const view = extractStructuredResult(result);
-  const [checked, setChecked] = useState<Record<number, boolean>>({});
-
-  useEffect(() => {
-    setChecked({});
-  }, [taskId, result.submitted_at]);
-
+  const interactive = !!onToggle;
   const manualTotal = view.manualChecks.length;
-  const manualDone = view.manualChecks.filter((_, i) => checked[i]).length;
+  const manualDone = view.manualChecks.filter((_, i) => checked?.[i]).length;
 
   return (
     <section className={`delivery-card ${prominent ? 'prominent' : ''}`} aria-label="交付摘要">
       <div className="dc-head">
         <strong>{prominent ? '交付審閱' : '交付內容'}</strong>
-        <span className="muted">
+        <span className="muted" title={result.submitted_at ? new Date(result.submitted_at).toLocaleString('zh-Hant') : undefined}>
           {submitterName ?? result.submitted_by}
-          {result.submitted_at ? ` · ${fmtTime(result.submitted_at)}` : ''}
+          {result.submitted_at ? ` · ${fmtDateTime(result.submitted_at)}` : ''}
         </span>
       </div>
 
@@ -46,21 +44,23 @@ export function DeliveryCard({
         <div className="dc-manual" role="region" aria-label="需要你手動確認">
           <div className="dc-manual-head">
             <span>⚠️ 需要你手動確認</span>
-            <em className={manualDone === manualTotal ? 'done' : ''}>
-              已確認 {manualDone}/{manualTotal}
-            </em>
+            {interactive && (
+              <em className={manualDone === manualTotal ? 'done' : ''}>
+                已確認 {manualDone}/{manualTotal}
+              </em>
+            )}
           </div>
           <ul className="dc-checks">
             {view.manualChecks.map((item, i) => (
-              <li key={i} className={checked[i] ? 'checked' : ''}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={!!checked[i]}
-                    onChange={() => setChecked((prev) => ({ ...prev, [i]: !prev[i] }))}
-                  />
+              <li key={i} className={checked?.[i] ? 'checked' : ''}>
+                {interactive ? (
+                  <label>
+                    <input type="checkbox" checked={!!checked?.[i]} onChange={() => onToggle(i)} />
+                    <span>{renderInline(item, `mc-${i}`)}</span>
+                  </label>
+                ) : (
                   <span>{renderInline(item, `mc-${i}`)}</span>
-                </label>
+                )}
               </li>
             ))}
           </ul>
@@ -83,6 +83,7 @@ export function DeliveryCard({
 
       {view.body && (
         <div className="dc-body">
+          {view.structured && <span className="dc-label">補充說明</span>}
           <Markdown text={view.body} />
         </div>
       )}

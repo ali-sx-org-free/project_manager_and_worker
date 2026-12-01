@@ -14,7 +14,7 @@ interface Props {
   onSelect: (id: string) => void;
 }
 
-/** 将长标题拆成最多 2 行，避免 9 字截断后看不清版本号或关键动作 */
+/** 將長標題拆成最多 2 行，避免 9 字截斷後看不清版本號或關鍵動作 */
 function wrapTitle(s: string, lineLen = 13, maxLines = 2): string[] {
   const clean = s.trim();
   if (clean.length <= lineLen) return [clean];

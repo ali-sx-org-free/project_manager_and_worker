@@ -50,11 +50,11 @@ interface State extends World {
   view: '3d' | 'list';
   /** 'all' 或某個項目 id */
   focus: string;
-  /** 隐藏已交付项目（至少存在进行中项目时生效） */
+  /** 隱藏已交付項目（至少存在進行中項目時生效） */
   hideDelivered: boolean;
-  /** 点击底部图例按任务状态高亮筛选 */
+  /** 點擊底部圖例按任務狀態高亮篩選 */
   stateFilter: TaskState | null;
-  /** 右侧工作台总览面板开关 */
+  /** 右側工作台總覽面板開關 */
   overviewOpen: boolean;
   /** 任務側欄寬屏閱讀開關 */
   sideWide: boolean;
@@ -176,7 +176,7 @@ export function useWorld(): World {
   }, [projects, tasks, workers, events, replayIdx]);
 }
 
-/** 进行中的项目排最前（3D 里最靠近镜头），同状态按优先级高、创建时间新排序 */
+/** 進行中的項目排最前（3D 裡最靠近鏡頭），同狀態按優先級高、創建時間新排序 */
 export const sortedProjects = (w: World) =>
   Object.values(w.projects).sort((a, b) => {
     const aDel = a.status === 'delivered' ? 1 : 0;
@@ -184,13 +184,25 @@ export const sortedProjects = (w: World) =>
     return aDel - bDel || b.priority - a.priority || b.created_at - a.created_at || a.id.localeCompare(b.id);
   });
 
-/** 当前视图可见的项目：当开启「隐藏已交付」且存在进行中项目时，隐藏已交付项目（除非正聚焦它） */
+/** 當前視圖可見的項目：當開啟「隱藏已交付」且存在進行中項目時，隱藏已交付項目（除非正聚焦它） */
 export const visibleProjects = (w: World, hideDelivered: boolean, focus: string) => {
   const all = sortedProjects(w);
   const hasActive = all.some((p) => p.status !== 'delivered');
   if (!hideDelivered || !hasActive) return all;
   return all.filter((p) => p.status !== 'delivered' || p.id === focus);
 };
+
+/** 待 review 的任務，先交付的排前面（先來先審） */
+export const reviewQueue = (w: World): Task[] =>
+  Object.values(w.tasks)
+    .filter((t) => t.state === 'in_review')
+    .sort((a, b) => (a.result?.submitted_at ?? a.updated_at) - (b.result?.submitted_at ?? b.updated_at) || a.id.localeCompare(b.id));
+
+/** worker 的固定顏色序號：按註冊先後排，3D 場景、側欄、列表和工作台都用同一個，顏色才對得上 */
+export const workerOrder = (w: World): string[] =>
+  Object.values(w.workers)
+    .sort((a, b) => a.registered_at - b.registered_at || a.id.localeCompare(b.id))
+    .map((x) => x.id);
 
 /** 我在這個項目裡的角色。管理員一律是負責人 */
 export function useRole(projectId: string | undefined): ProjectRole | null {

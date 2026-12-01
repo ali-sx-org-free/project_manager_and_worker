@@ -11,8 +11,8 @@
   --accent: #ffd98a; /* PM 的金色，也是互動強調色 */
   --ok: #3ddc97;
   --bad: #ff5468;
-  --font-display: 'Space Grotesk', 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
-  --font-body: 'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', 'WenQuanYi Zen Hei', system-ui, sans-serif;
+  --font-display: 'Space Grotesk', 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', system-ui, sans-serif;
+  --font-body: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', 'WenQuanYi Zen Hei', system-ui, sans-serif;
   --gutter-l: max(16px, env(safe-area-inset-left, 0px));
   --gutter-r: max(16px, env(safe-area-inset-right, 0px));
   --top: 58px;
@@ -818,7 +818,7 @@ tbody tr:last-child td {
   color: inherit;
 }
 
-/* ── 新增：顶栏项目省略、已交付开关、同步状态灯 ── */
+/* ── 新增：頂欄項目省略、已交付開關、同步狀態燈 ── */
 .tab-title {
   max-width: 190px;
   overflow: hidden;
@@ -853,7 +853,7 @@ tbody tr:last-child td {
   color: #f7c948;
 }
 
-/* ── 新增：可交互底部图例 ── */
+/* ── 新增：可交互底部圖例 ── */
 .legend-btn {
   display: inline-flex;
   align-items: center;
@@ -884,7 +884,7 @@ tbody tr:last-child td {
   border-radius: 999px;
 }
 
-/* ── 新增：增强动态面板 ── */
+/* ── 新增：增強動態面板 ── */
 .feed {
   max-height: calc(100vh - 150px);
   overflow-y: auto;
@@ -932,7 +932,7 @@ tbody tr:last-child td {
   overflow: hidden;
 }
 
-/* ── 新增：右侧工作台总览面板 ── */
+/* ── 新增：右側工作台總覽面板 ── */
 .overview {
   position: absolute;
   z-index: 4;
@@ -1445,4 +1445,52 @@ tbody tr:last-child td {
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
+}
+
+/* ── 待 review 隊列、審完提示、二次確認的批准 ── */
+.review-queue-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-color: rgba(181, 123, 255, 0.55);
+}
+.review-queue-btn i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #b57bff;
+  box-shadow: 0 0 8px #b57bff;
+}
+.review-queue-btn b {
+  color: #d7b8ff;
+}
+.queue-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 0 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.queue-nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.side .notice {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(61, 220, 151, 0.35);
+  background: rgba(61, 220, 151, 0.08);
+  font-size: 12px;
+}
+.approve.confirm {
+  background: #ffd98a;
+  color: #1b1405;
+}
+@media (max-width: 760px) {
+  .review-queue-btn {
+    padding: 5px 8px;
+  }
 }

@@ -129,10 +129,10 @@ function LanePlate({ lane, dim, running }: { lane: Lane; dim: boolean; running: 
             // 優先級和並行配額：這個項目排第幾、現在佔了幾個 worker、最多能佔幾個
             text: delivered
               ? 'PM 已交付'
-              : `${lane.project.key} · 优先 ${PRIORITY_LABEL[lane.project.priority] ?? lane.project.priority} · ${
+              : `${lane.project.key} · 優先 ${PRIORITY_LABEL[lane.project.priority] ?? lane.project.priority} · ${
                   lane.project.max_parallel === 0
-                    ? '已暂停'
-                    : `并行 ${running}${lane.project.max_parallel === null ? '' : `/${lane.project.max_parallel}`}`
+                    ? '已暫停'
+                    : `並行 ${running}${lane.project.max_parallel === null ? '' : `/${lane.project.max_parallel}`}`
                 }`,
             size: 12,
             color: delivered
@@ -173,7 +173,7 @@ function World() {
   const workers = Object.values(world.workers).sort((a, b) => a.registered_at - b.registered_at || a.id.localeCompare(b.id));
   const dz = dockZ(bounds);
   const dockCx = (bounds.minX + bounds.maxX) / 2;
-  // 保证 Worker 间距至少 4.2 个世界单位，避免底部名称标签重叠
+  // 保證 Worker 間距至少 4.2 個世界單位，避免底部名稱標籤重疊
   const span = Math.max(4.2, Math.min(5.2, (bounds.maxX - bounds.minX) / Math.max(1, workers.length)));
   const dockHalfW = workers.length > 1 ? ((workers.length - 1) / 2) * span + 1.8 : 2.0;
 

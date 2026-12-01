@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   briefResultSummary,
+  extractStructuredResult,
   INTERRUPT_LABEL,
   PRIORITY_LABEL,
   ROLE_LABEL,
@@ -10,7 +11,7 @@ import {
   type TaskState,
 } from '@agent-pm/core';
 import { backend } from '../backend.ts';
-import { sortedProjects, useRole, useStore, useWorld, visibleProjects, type World } from '../store.ts';
+import { reviewQueue, sortedProjects, useRole, useStore, useWorld, visibleProjects, workerOrder, type World } from '../store.ts';
 import { EVENT_COLOR, STATE_META, WORKER_COLORS, fmtDateTime, fmtTime } from '../theme.ts';
 import { DeliveryCard } from './DeliveryCard.tsx';
 import { Markdown } from './Markdown.tsx';
@@ -30,7 +31,7 @@ function progress(world: World, projectId?: string) {
   return { done: tasks.filter((t) => t.state === 'done').length, total: tasks.length };
 }
 
-// ───────────────────────── 顶栏 ─────────────────────────
+// ───────────────────────── 頂欄 ─────────────────────────
 
 const fmtShortAge = (sec: number | null) => {
   if (sec === null) return '同步中';
@@ -52,15 +53,30 @@ function HubSyncBtn() {
   const stale = !hub.error && age !== null && age > 60;
   const cls = hub.error ? 'err' : stale ? 'stale' : 'live';
   const shortRepo = hub.name.includes('/') ? hub.name.split('/').pop() : hub.name;
-  const badge = hub.error ? '同步异常' : stale ? `滞后 ${fmtShortAge(age)}` : fmtShortAge(age);
+  const badge = hub.error ? '同步異常' : stale ? `滯後 ${fmtShortAge(age)}` : fmtShortAge(age);
   const tip = hub.error
-    ? `Hub ${hub.name} · 同步失败：${hub.error}`
+    ? `Hub ${hub.name} · 同步失敗：${hub.error}`
     : `Hub ${hub.name} · 上次同步 ${fmtShortAge(age)}${hub.syncing ? '（同步中）' : ''}`;
   return (
     <button className={`mode ${cls} hubbtn`} onClick={() => set({ hubOpen: !hubOpen })} title={tip}>
       <i />
       <span className="hub-repo">{shortRepo}</span>
       <em className="hub-age">{badge}</em>
+    </button>
+  );
+}
+
+/** 頂欄的「待 review N」：點一下打開最早交付的那個，審完會自動跳到下一個 */
+function ReviewQueueBtn() {
+  const world = useWorld();
+  const replayIdx = useStore((s) => s.replayIdx);
+  const set = useStore((s) => s.set);
+  const queue = reviewQueue(world);
+  if (replayIdx !== null || !queue.length) return null;
+  return (
+    <button className="ghost review-queue-btn" title={`最早的一個：${queue[0].title}`} onClick={() => set({ selected: queue[0].id })}>
+      <i />
+      待 review <b>{queue.length}</b>
     </button>
   );
 }
@@ -91,11 +107,11 @@ export function TopBar() {
         <span className="logo" aria-hidden="true" />
         <div>
           <strong>Agent PM</strong>
-          <small>多 Agent 项目管理</small>
+          <small>多 Agent 項目管理</small>
         </div>
       </div>
 
-      <nav className="tabs" aria-label="项目">
+      <nav className="tabs" aria-label="項目">
         <button className={focus === 'all' ? 'on' : ''} onClick={() => set({ focus: 'all' })}>
           全部
           <em>
@@ -105,14 +121,14 @@ export function TopBar() {
         {deliveredCount > 0 && activeCount > 0 && (
           <button
             className={`toggle-del ${!hideDelivered ? 'on' : ''}`}
-            title={hideDelivered ? '点击展开已交付的历史项目' : '点击隐藏已交付的历史项目'}
+            title={hideDelivered ? '點擊展開已交付的歷史項目' : '點擊隱藏已交付的歷史項目'}
             onClick={() => {
               const next = !hideDelivered;
               const focusDelivered = next && focus !== 'all' && world.projects[focus]?.status === 'delivered';
               set({ hideDelivered: next, ...(focusDelivered ? { focus: 'all' } : {}) });
             }}
           >
-            {hideDelivered ? `已交付 +${deliveredCount}` : `隐藏已交付 (${deliveredCount})`}
+            {hideDelivered ? `已交付 +${deliveredCount}` : `隱藏已交付 (${deliveredCount})`}
           </button>
         )}
         {projects.map((p) => {
@@ -122,7 +138,7 @@ export function TopBar() {
               <i style={{ background: p.kind === 'dev' ? '#3b9dff' : '#3ddc97' }} />
               <span className="tab-title">{p.title}</span>
               <em>{p.status === 'delivered' ? '已交付' : `${pr.done}/${pr.total}`}</em>
-              <em className={`prio p${p.priority}`} title={`优先级 ${p.priority}`}>
+              <em className={`prio p${p.priority}`} title={`優先級 ${p.priority}`}>
                 {PRIORITY_LABEL[p.priority] ?? p.priority}
               </em>
             </button>
@@ -133,8 +149,8 @@ export function TopBar() {
       <div className="right">
         {me &&
           (canSwitch && others.length > 0 ? (
-            <label className="ident" title="换成别人的视角：只看得到他参与的项目">
-              视角
+            <label className="ident" title="換成別人的視角：只看得到他參與的項目">
+              視角
               <select value={me.acting_for ? me.user.id : ''} onChange={(e) => backend.viewAs(e.target.value || null)}>
                 <option value="">{me.acting_for?.name ?? me.user.name}（全部）</option>
                 {others.map((u) => (
@@ -150,7 +166,7 @@ export function TopBar() {
         {mode === 'demo' && (
           <button
             className="ghost"
-            title="模拟速度"
+            title="模擬速度"
             onClick={() => {
               const next = speed >= 4 ? 1 : speed * 2;
               setSpeed(next);
@@ -160,15 +176,16 @@ export function TopBar() {
             速度 ×{speed}
           </button>
         )}
+        <ReviewQueueBtn />
         {hub && mode === 'live' ? (
           <HubSyncBtn />
         ) : (
           <span className={`mode ${mode}`}>
             <i />
-            {mode === 'live' ? '实时连接' : mode === 'demo' ? '浏览器内模拟' : mode === 'denied' ? 'token 无效' : '连接中…'}
+            {mode === 'live' ? '實時連線' : mode === 'demo' ? '瀏覽器內模擬' : mode === 'denied' ? 'token 無效' : '連線中…'}
           </span>
         )}
-        <div className="seg" role="tablist" aria-label="视图">
+        <div className="seg" role="tablist" aria-label="視圖">
           <button className={view === '3d' ? 'on' : ''} onClick={() => set({ view: '3d' })}>
             3D
           </button>
@@ -181,7 +198,7 @@ export function TopBar() {
   );
 }
 
-// ───────────────────────── 图例（支持点击高亮筛选） ─────────────────────────
+// ───────────────────────── 圖例（支持點擊高亮篩選） ─────────────────────────
 
 export function Legend() {
   const world = useWorld();
@@ -194,7 +211,7 @@ export function Legend() {
     focus === 'all' ? visibleIds.has(t.project_id) : t.project_id === focus,
   );
   return (
-    <div className="legend" role="group" aria-label="按状态高亮筛选">
+    <div className="legend" role="group" aria-label="按狀態高亮篩選">
       {TASK_STATES.map((s) => {
         const count = tasks.filter((t) => t.state === s).length;
         const active = stateFilter === s;
@@ -203,7 +220,7 @@ export function Legend() {
             key={s}
             className={`legend-btn ${active ? 'on' : ''} ${count === 0 && !active ? 'zero' : ''}`}
             style={{ '--c': STATE_META[s].color } as React.CSSProperties}
-            title={active ? '点击取消筛选' : `点击高亮「${STATE_META[s].label}」节点`}
+            title={active ? '點擊取消篩選' : `點擊高亮「${STATE_META[s].label}」節點`}
             onClick={() => set({ stateFilter: active ? null : s })}
           >
             <i />
@@ -214,14 +231,14 @@ export function Legend() {
       })}
       {stateFilter && (
         <button className="legend-clear" onClick={() => set({ stateFilter: null })}>
-          清除筛选
+          清除篩選
         </button>
       )}
     </div>
   );
 }
 
-// ───────────────────────── 动态 ─────────────────────────
+// ───────────────────────── 動態 ─────────────────────────
 
 const ALERT_EVENTS = new Set(['task_blocked', 'lease_expired', 'review_rejected', 'worker_offline', 'task_released']);
 
@@ -236,9 +253,9 @@ export function Feed() {
     .slice(-12)
     .reverse();
   return (
-    <aside className="feed" aria-label="动态">
+    <aside className="feed" aria-label="動態">
       <div className="feed-head">
-        <h3>动态</h3>
+        <h3>動態</h3>
         <div className="feed-tabs">
           <button className={!onlyAlerts ? 'on' : ''} onClick={() => setOnlyAlerts(false)}>
             全部
@@ -248,7 +265,7 @@ export function Feed() {
           </button>
         </div>
       </div>
-      {shown.length === 0 && <p className="muted">{onlyAlerts ? '暂无告警事件' : '等待第一个事件…'}</p>}
+      {shown.length === 0 && <p className="muted">{onlyAlerts ? '暫無告警事件' : '等待第一個事件…'}</p>}
       <ul>
         {shown.map((e) => {
           const isLong = e.message.length > 52;
@@ -256,7 +273,7 @@ export function Feed() {
           return (
             <li key={e.id}>
               <i style={{ background: EVENT_COLOR[e.type] ?? '#8b98b5' }} />
-              <time title={new Date(e.ts).toLocaleString('zh-CN')}>{fmtDateTime(e.ts)}</time>
+              <time title={new Date(e.ts).toLocaleString('zh-Hant')}>{fmtDateTime(e.ts)}</time>
               <div className="feed-msg">
                 {e.task_id ? (
                   <button
@@ -273,7 +290,7 @@ export function Feed() {
                     className="feed-more"
                     onClick={() => setExpanded((m) => ({ ...m, [e.id]: !m[e.id] }))}
                   >
-                    {isOpen ? '收起' : '展开'}
+                    {isOpen ? '收起' : '展開'}
                   </button>
                 )}
               </div>
@@ -285,7 +302,7 @@ export function Feed() {
   );
 }
 
-// ───────────────────────── 右侧工作台总览（待办队列 + Worker 面板） ─────────────────────────
+// ───────────────────────── 右側工作台總覽（待辦隊列 + Worker 面板） ─────────────────────────
 
 const QUEUE_ORDER: Record<TaskState, number> = {
   blocked: 0,
@@ -314,17 +331,18 @@ export function OverviewPanel() {
     return ao - bo || a.registered_at - b.registered_at || a.id.localeCompare(b.id);
   });
   const onlineCount = workers.filter((w) => w.status === 'online').length;
+  const colorIdx = workerOrder(world);
 
   if (!open) {
     return (
       <button className="overview-toggle ghost" onClick={() => set({ overviewOpen: true })}>
-        工作台 · {queue.length} 待办 / {onlineCount}/{workers.length} Worker
+        工作台 · {queue.length} 待辦 / {onlineCount}/{workers.length} Worker
       </button>
     );
   }
 
   return (
-    <aside className="overview" aria-label="工作台总览">
+    <aside className="overview" aria-label="工作台總覽">
       <div className="feed-head">
         <h3>工作台</h3>
         <button className="feed-more" onClick={() => set({ overviewOpen: false })}>
@@ -334,11 +352,11 @@ export function OverviewPanel() {
 
       <section className="ov-sec">
         <div className="ov-title">
-          <span>待办与进行中</span>
+          <span>待辦與進行中</span>
           <em>{queue.length}</em>
         </div>
         {queue.length === 0 ? (
-          <p className="muted ov-empty">当前没有未完成任务</p>
+          <p className="muted ov-empty">當前沒有未完成任務</p>
         ) : (
           <ul className="ov-list">
             {queue.slice(0, 8).map((t) => (
@@ -362,25 +380,26 @@ export function OverviewPanel() {
 
       <section className="ov-sec">
         <div className="ov-title">
-          <span>Worker 状态</span>
+          <span>Worker 狀態</span>
           <em>
-            {onlineCount}/{workers.length} 在线
+            {onlineCount}/{workers.length} 在線
           </em>
         </div>
         {workers.length === 0 ? (
-          <p className="muted ov-empty">暂无注册 Worker</p>
+          <p className="muted ov-empty">暫無註冊 Worker</p>
         ) : (
           <ul className="ov-workers">
-            {workers.map((w, i) => {
+            {workers.map((w) => {
               const offline = w.status === 'offline';
               const curTask = w.current_task ? world.tasks[w.current_task] : null;
+              const i = colorIdx.indexOf(w.id);
               return (
                 <li key={w.id} className={offline ? 'offline' : ''}>
                   <div className="ov-w-head">
                     <i style={{ background: offline ? '#5d6a86' : WORKER_COLORS[i % WORKER_COLORS.length] }} />
                     <strong title={`${w.name} (${w.machine})`}>{w.name}</strong>
                     <span className={`ov-badge ${offline ? 'off' : curTask ? 'busy' : 'idle'}`}>
-                      {offline ? '离线' : curTask ? '执行中' : '闲置'}
+                      {offline ? '離線' : curTask ? '執行中' : '閒置'}
                     </span>
                   </div>
                   {curTask && (
@@ -389,7 +408,7 @@ export function OverviewPanel() {
                     </button>
                   )}
                   <div className="chips ov-chips">
-                    {w.labels.length > 0 ? w.labels.map((l) => <span key={l}>{l}</span>) : <small className="muted">无能力标签</small>}
+                    {w.labels.length > 0 ? w.labels.map((l) => <span key={l}>{l}</span>) : <small className="muted">無能力標籤</small>}
                   </div>
                 </li>
               );
@@ -401,7 +420,7 @@ export function OverviewPanel() {
   );
 }
 
-// ───────────────────────── 时间轴回放 ─────────────────────────
+// ───────────────────────── 時間軸回放 ─────────────────────────
 
 export function Timeline() {
   const events = useStore((s) => s.events);
@@ -424,11 +443,11 @@ export function Timeline() {
         }}
       />
       <span className="when">
-        {replayIdx === null ? '实时' : at ? `${fmtDateTime(at.ts)} · 第 ${value}/${events.length} 条` : '起点'}
+        {replayIdx === null ? '實時' : at ? `${fmtDateTime(at.ts)} · 第 ${value}/${events.length} 條` : '起點'}
       </span>
       {replayIdx !== null && (
         <button className="ghost" onClick={() => set({ replayIdx: null })}>
-          回到实时
+          回到實時
         </button>
       )}
     </div>
@@ -459,13 +478,38 @@ export function SidePanel() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [expandedLogs, setExpandedLogs] = useState<Record<number, boolean>>({});
+  // 「需要你手動確認」的勾選，換任務或 worker 重新交付時清空
+  const [checked, setChecked] = useState<Record<number, boolean>>({});
+  const [confirmApprove, setConfirmApprove] = useState(false);
+  // 審完自動跳到下一個時，在下一個任務上方說一聲剛才審了什麼
+  const [notice, setNotice] = useState<{ on: string; text: string } | null>(null);
   const role = useRole(selected ? world.tasks[selected]?.project_id : undefined);
+  const submittedAt = selected ? world.tasks[selected]?.result?.submitted_at : undefined;
+
+  useEffect(() => {
+    // Esc 關閉側欄；正在輸入框裡打字時不關，免得寫了一半的 review 意見丟掉
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !useStore.getState().selected) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.isContentEditable)) {
+        el.blur();
+        return;
+      }
+      useStore.getState().set({ selected: null });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     setComment('');
     setError('');
     setExpandedLogs({});
   }, [selected]);
+  useEffect(() => {
+    setChecked({});
+    setConfirmApprove(false);
+  }, [selected, submittedAt]);
 
   const task = selected ? world.tasks[selected] : undefined;
   if (!task) return null;
@@ -493,16 +537,48 @@ export function SidePanel() {
   const replaying = replayIdx !== null;
   const canManage = role === 'manager';
   const reviewTop = task.state === 'in_review' && !!task.result;
+  const queue = reviewQueue(world);
+  const queueAt = queue.findIndex((t) => t.id === task.id);
+  const manualChecks = task.result ? extractStructuredResult(task.result).manualChecks : [];
+  const unchecked = manualChecks.filter((_, i) => !checked[i]).length;
+  /** 把勾選結果附在 review 意見後面，記進 hub。退回時只有勾過的才附（告訴 worker 哪些已經沒問題） */
+  const reviewComment = (decision: 'approve' | 'reject') => {
+    const ticked = manualChecks.length - unchecked;
+    if (!manualChecks.length || (decision === 'reject' && !ticked)) return comment;
+    const list = manualChecks.map((x, i) => `- [${checked[i] ? 'x' : ' '}] ${x}`).join('\n');
+    return [comment.trim(), `人工確認 ${ticked}/${manualChecks.length}：\n${list}`].filter(Boolean).join('\n\n');
+  };
+  /** review 成功後跳到隊列裡的下一個（沒有就留在原地看結果） */
+  const review = async (decision: 'approve' | 'reject') => {
+    const rest = queue.filter((t) => t.id !== task.id);
+    const next = rest[Math.max(0, queueAt)] ?? rest[0];
+    const ok = await act(() => backend.api!.review(task.id, { reviewer: '你', decision, comment: reviewComment(decision) }));
+    if (ok && next && !useStore.getState().replayIdx) {
+      setNotice({ on: next.id, text: `已${decision === 'approve' ? '批准' : '退回'}「${task.title}」。這是下一個待 review 的任務（還有 ${rest.length} 個）。` });
+      set({ selected: next.id });
+    }
+  };
+  const approve = () => {
+    // 還有沒勾的項目：第一次按只提醒，再按一次才批准
+    if (unchecked > 0 && !confirmApprove) {
+      setConfirmApprove(true);
+      return;
+    }
+    void review('approve');
+  };
 
-  const act = async (fn: () => Promise<unknown>) => {
-    if (!backend.api) return;
+  const act = async (fn: () => Promise<unknown>): Promise<boolean> => {
+    if (!backend.api) return false;
     setBusy(true);
     setError('');
+    setNotice(null);
     try {
       await fn();
       setComment('');
+      return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -519,27 +595,25 @@ export function SidePanel() {
         <div className="actions">
           <textarea
             id="review-comment"
-            placeholder="review 意見（退回時 worker 會看到）"
+            placeholder="review 意見。退回時必填：哪條驗收標準沒達到、要怎麼改（worker 會照著改）"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
             rows={2}
           />
           <div className="row">
-            <button
-              className="approve"
-              disabled={busy}
-              onClick={() => act(() => backend.api!.review(task.id, { reviewer: '你', decision: 'approve', comment }))}
-            >
-              批准
+            <button className={`approve ${confirmApprove ? 'confirm' : ''}`} disabled={busy} onClick={approve}>
+              {confirmApprove ? `還有 ${unchecked} 項沒確認，仍然批准` : unchecked ? `批准（${unchecked} 項未確認）` : '批准'}
             </button>
             <button
               className="reject"
-              disabled={busy}
-              onClick={() => act(() => backend.api!.review(task.id, { reviewer: '你', decision: 'reject', comment }))}
+              disabled={busy || !comment.trim()}
+              title={comment.trim() ? undefined : '先在上面寫退回原因'}
+              onClick={() => void review('reject')}
             >
               退回
             </button>
           </div>
+          {confirmApprove && <p className="warn">「需要你手動確認」還有 {unchecked} 項沒勾。批准後，勾選結果會一起記在 review 記錄裡。</p>}
         </div>
       )}
       {!replaying && canManage && task.state === 'blocked' && (
@@ -570,6 +644,20 @@ export function SidePanel() {
           </button>
         </div>
       </header>
+      {queueAt >= 0 && queue.length > 1 && (
+        <nav className="queue-nav" aria-label="待 review 隊列">
+          <button className="ghost" disabled={queueAt === 0} onClick={() => set({ selected: queue[queueAt - 1].id })}>
+            ‹ 上一個
+          </button>
+          <span>
+            待 review 第 {queueAt + 1}/{queue.length} 個
+          </span>
+          <button className="ghost" disabled={queueAt === queue.length - 1} onClick={() => set({ selected: queue[queueAt + 1].id })}>
+            下一個 ›
+          </button>
+        </nav>
+      )}
+      {notice?.on === task.id && <p className="notice">{notice.text}</p>}
       <h2>{task.title}</h2>
       <p className="muted">
         {project?.title} · <code>{task.project_key}/{task.key}</code>
@@ -587,10 +675,18 @@ export function SidePanel() {
       {reviewTop && task.result && (
         <div className="review-stage">
           <DeliveryCard
-            taskId={task.id}
             result={task.result}
             submitterName={name(task.result.submitted_by)}
             prominent
+            checked={checked}
+            onToggle={
+              canManage && !replaying
+                ? (i) => {
+                    setChecked((prev) => ({ ...prev, [i]: !prev[i] }));
+                    setConfirmApprove(false);
+                  }
+                : undefined
+            }
           />
           {reviewActions}
         </div>
@@ -663,7 +759,7 @@ export function SidePanel() {
           <>
             <dt>交付</dt>
             <dd>
-              <DeliveryCard taskId={task.id} result={task.result} submitterName={name(task.result.submitted_by)} />
+              <DeliveryCard result={task.result} submitterName={name(task.result.submitted_by)} />
             </dd>
           </>
         )}

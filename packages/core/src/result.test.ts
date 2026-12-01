@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   briefResultSummary,
+  clipResultInput,
+  compactResultSummary,
+  deliveryWorklogSummary,
   extractStructuredResult,
   formatResultMarkdown,
+  freeSummary,
   hasResultContent,
   normalizeResultInput,
+  RESULT_LIMITS,
 } from './result.ts';
 
 test('結構化交付規範化與 Markdown 合成：只填結構化欄位也能產出完整 summary', () => {
@@ -95,4 +100,56 @@ test('briefResultSummary 優先取 tldr 並去除 Markdown 雜訊', () => {
     }),
     '完成 API 開發',
   );
+});
+
+test('worker 另外寫的 summary 跟 details、highlights 一起給時不會丟：留言、PR 和審閱卡片都看得到', () => {
+  const norm = normalizeResultInput({
+    tldr: '完成',
+    highlights: ['要點 A'],
+    details: 'npm test ok',
+    summary: '第 3 條驗收標準需要 PM 決定',
+  });
+  const md = formatResultMarkdown(norm);
+  assert.match(md, /### 補充說明\n\n第 3 條驗收標準需要 PM 決定/);
+  // 補充說明在明細前面，明細仍然折疊
+  assert.ok(md.indexOf('補充說明') < md.indexOf('<details>'));
+  assert.equal(extractStructuredResult({ ...norm }).body, '第 3 條驗收標準需要 PM 決定');
+  // 交付寫進接力記錄的那一條：結論 + 要點 + 補充說明
+  assert.equal(deliveryWorklogSummary(norm), '交付：完成\n- 要點 A\n\n第 3 條驗收標準需要 PM 決定');
+});
+
+test('自動拼出來的 summary（含明細的完整版、不含明細的精簡版）不會被當成 worker 寫的再顯示一次', () => {
+  const fields = { tldr: '結論', manual_checks: ['確認 X'], highlights: ['要點'], details: '明細' };
+  const full = normalizeResultInput(fields);
+  const compact = compactResultSummary(full);
+  assert.doesNotMatch(compact, /明細/);
+  for (const summary of [full.summary, compact, '結論']) {
+    const r = { ...fields, summary };
+    assert.equal(freeSummary(r), undefined, summary);
+    assert.equal(extractStructuredResult(r).body, undefined);
+    assert.equal(formatResultMarkdown(r).split('### 結論').length - 1, 1);
+  }
+  // worker 自己寫了 summary 就原樣存
+  assert.equal(compactResultSummary({ ...fields, summary: '我的說明' }), '我的說明');
+});
+
+test('超長欄位按上限截斷，並說明截了哪些', () => {
+  const { input, truncated } = clipResultInput({
+    tldr: '短',
+    highlights: Array.from({ length: RESULT_LIMITS.items + 5 }, (_, i) => `要點 ${i}`),
+    details: 'x'.repeat(RESULT_LIMITS.details + 100),
+  });
+  assert.deepEqual(truncated, ['highlights', 'details']);
+  assert.equal(input.highlights!.length, RESULT_LIMITS.items);
+  assert.ok(input.details!.length <= RESULT_LIMITS.details);
+  assert.match(input.details!, /已截斷，原文 20100 字/);
+  assert.ok(normalizeResultInput({ details: 'y'.repeat(50000) }).details!.length <= RESULT_LIMITS.details);
+});
+
+test('Markdown 模板裡不認識的標題會結束上一段，不會被吞進要點', () => {
+  const view = extractStructuredResult({
+    summary: ['### 結論', '完成', '', '### 主要成果', '- 做了 A', '', '### 測試結果', '全部通過'].join('\n'),
+  });
+  assert.deepEqual(view.highlights, ['做了 A']);
+  assert.match(view.body ?? '', /### 測試結果\n全部通過/);
 });

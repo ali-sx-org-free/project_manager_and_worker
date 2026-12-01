@@ -155,9 +155,22 @@ apm join --labels code,docs [--projects site,blog] [--repo owner/repo=/本機路
 apm claim                 # 返回任務、續作資訊 resume、分支和 commit 格式
 apm keepalive &           # 後台續約；任務結束自己退出，被接手時退出碼 3
 apm checkpoint --summary "做完了什麼" --next "接下來做什麼" --progress 60 --commit abc1234
-apm submit --summary "做了什麼、怎麼驗證"   # 還沒有 PR 就用任務分支自動開一個；已有的話用 --pr 指定
+apm submit --tldr "一句話結論" --highlight "要點" --manual-check "要人確認的事" --details-file 明細.md
+                          # 還沒有 PR 就用任務分支自動開一個；已有的話用 --pr 指定；加 --dry-run 先預覽
 apm release --reason usage_limit --note "停在哪裡"      # 或 apm block --reason "缺什麼"
 ```
+
+**交付怎麼寫**：給審的人看，分四層。`--tldr` 一句話結論（做完了什麼、批准會發生什麼），`--manual-check`
+列出要人親自確認的事（可重複，沒有就不填），`--highlight` 列 3～5 條主要成果（可重複），`--details` / `--details-file`
+放測試輸出、雜湊這類備查明細（管理端預設折疊）。另外想說的話用 `--summary`，會放在「補充說明」。也可以寫成 JSON：
+`apm submit -f delivery.json`，鍵是 `tldr`、`manual_checks`、`highlights`、`details`、`summary`、`pr_url`。
+加 `--dry-run` 會印出審的人會看到的樣子，不提交。
+
+長度有上限（GitHub 一條留言最多 65536 字元）：tldr 600 字，每條要點或待確認 600 字、最多 20 條，summary 8000 字，
+details 20000 字。超過的部分會截斷，apm 會提示；完整的測試輸出請放在 PR 或附件裡。
+
+管理端的審閱卡片上可以逐條勾「需要你手動確認」。批准時勾選結果會寫進 review 意見；還有沒勾的，批准要按兩次。
+退回一定要寫原因。審完一個會自動打開下一個待 review 的任務。
 
 Worker Skill 把這些串成完整流程（沿用原來 PR #1 的五條鐵律：穩定的 worker id、接手不重做、先 push 再存檢查點、
 `lease_lost` 立刻停手、沒推上去的改動收進 stash）。

@@ -1,6 +1,8 @@
 import { Fragment, type ReactNode } from 'react';
 
 const SAFE_URL = /^https?:\/\/[^\s<>()]+$/i;
+/** `<details>`、`<details open>`，或者 `<details><summary>標題</summary>` 寫在同一行 */
+const DETAILS_OPEN = /^<details(?:\s[^>]*)?>(?:\s*<summary>([\s\S]*?)<\/summary>)?$/i;
 
 /** 輕量級行內 Markdown 解析：反引號、加粗、斜體、鏈接（只放行 http/https，純 React 節點零 XSS） */
 export function renderInline(text: string, keyPrefix = 'i'): ReactNode[] {
@@ -64,29 +66,22 @@ function parseBlocks(src: string, keyPrefix: string): ReactNode[] {
       continue;
     }
 
-    // <details> 折疊區塊
-    if (/^<details(?:\s[^>]*)?>$/i.test(trimmed)) {
-      const start = i;
-      i++;
-      let summary = '查看明細';
+    // <details> 折疊區塊（可以巢狀；<summary> 可以跟 <details> 寫在同一行）
+    const open = trimmed.match(DETAILS_OPEN);
+    if (open) {
+      let summary = open[1]?.trim() || '查看明細';
       const inner: string[] = [];
-      let closed = false;
-      while (i < lines.length) {
-        const t = lines[i].trim();
-        if (/^<\/details>$/i.test(t)) {
-          closed = true;
-          i++;
-          break;
-        }
-        const sm = t.match(/^<summary>([\s\S]*?)<\/summary>$/i);
-        if (sm && inner.length === 0) {
-          summary = sm[1].trim() || summary;
-        } else {
-          inner.push(lines[i]);
-        }
-        i++;
+      let depth = 1;
+      let j = i + 1;
+      for (; j < lines.length; j++) {
+        const t = lines[j].trim();
+        if (DETAILS_OPEN.test(t)) depth++;
+        else if (/^<\/details>$/i.test(t) && --depth === 0) break;
+        const sm = depth === 1 && !open[1] && inner.every((l) => !l.trim()) ? t.match(/^<summary>([\s\S]*?)<\/summary>$/i) : null;
+        if (sm) summary = sm[1].trim() || summary;
+        else inner.push(lines[j]);
       }
-      if (closed) {
+      if (j < lines.length) {
         const k = `${keyPrefix}-det-${b++}`;
         nodes.push(
           <details key={k} className="md-details">
@@ -94,10 +89,17 @@ function parseBlocks(src: string, keyPrefix: string): ReactNode[] {
             <div className="md-details-body">{parseBlocks(inner.join('\n'), `${k}-b`)}</div>
           </details>,
         );
+        i = j + 1;
         continue;
       }
-      // 未閉合時退回普通段落
-      i = start;
+      // 沒有對應的 </details>（例如被截斷）：這一行當普通文字顯示，往下走。不能停在原地，否則會死循環
+      nodes.push(
+        <p key={`${keyPrefix}-p-${b++}`} className="md-p">
+          {trimmed}
+        </p>,
+      );
+      i++;
+      continue;
     }
 
     // 圍欄代碼塊 ```
@@ -205,7 +207,7 @@ function parseBlocks(src: string, keyPrefix: string): ReactNode[] {
       if (
         !cur ||
         cur.startsWith('```') ||
-        /^<details(?:\s[^>]*)?>$/i.test(cur) ||
+        DETAILS_OPEN.test(cur) ||
         /^#{1,4}\s+/.test(cur) ||
         cur.startsWith('>') ||
         /^[-*•]\s+/.test(cur) ||
@@ -214,6 +216,11 @@ function parseBlocks(src: string, keyPrefix: string): ReactNode[] {
       ) {
         break;
       }
+      pLines.push(lines[i].trimEnd());
+      i++;
+    }
+    if (!pLines.length) {
+      // 保險：任何一輪都至少吃掉一行，否則整個頁面會卡死
       pLines.push(lines[i].trimEnd());
       i++;
     }
