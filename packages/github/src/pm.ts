@@ -1,4 +1,4 @@
-import { PmError, type ProjectRole, type TaskState } from '@agent-pm/core';
+import { extractStructuredResult, PmError, reviewCommentWithChecks, type ProjectRole, type TaskState } from '@agent-pm/core';
 import {
   deriveSnapshot,
   deriveTask,
@@ -198,6 +198,22 @@ export interface InitResult {
   notes: string[];
 }
 
+export interface PrStatus {
+  url: string;
+  number: number;
+  title: string;
+  state: 'open' | 'closed' | 'merged';
+  draft: boolean;
+  changed_files: number | null;
+  additions: number | null;
+  deletions: number | null;
+  /** GitHub 還在算的時候是 null */
+  mergeable: boolean | null;
+  /** clean / dirty（有衝突）/ blocked / behind / unstable …… */
+  mergeable_state: string | null;
+  checks: { total: number; passed: number; failed: number; pending: number; failing: string[] };
+}
+
 export interface ReviewResult {
   task: number;
   decision: 'approve' | 'reject';
@@ -205,6 +221,8 @@ export interface ReviewResult {
   pr_url: string | null;
   unlocked: number[];
   delivered: boolean;
+  /** 批准時還沒確認的「需要你手動確認」項目（只有 apm review 會算） */
+  unconfirmed?: string[];
 }
 
 export class PmOps {
@@ -557,7 +575,59 @@ export class PmOps {
     };
   }
 
-  async showTask(n: number) {
+  /** 交付的 PR 現在怎麼樣：改了多少、檢查過了沒、能不能合併。審的人不用點進 GitHub 就知道 */
+  async prStatus(url: string): Promise<PrStatus> {
+    const m = url.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/);
+    if (!m) throw invalid(`不是 GitHub PR 的網址：${url}`);
+    const [, repo, num] = m;
+    const pr = await this.hub.gh.get<{
+      number: number;
+      title: string;
+      state: string;
+      merged: boolean;
+      draft?: boolean;
+      mergeable: boolean | null;
+      mergeable_state?: string;
+      additions?: number;
+      deletions?: number;
+      changed_files?: number;
+      head: { sha: string };
+    }>(`/repos/${repo}/pulls/${num}`);
+    const checks = { total: 0, passed: 0, failed: 0, pending: 0, failing: [] as string[] };
+    const [runs, status] = await Promise.all([
+      this.hub.gh
+        .get<{ check_runs: { name: string; status: string; conclusion: string | null }[] }>(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`)
+        .catch(() => ({ check_runs: [] })),
+      this.hub.gh
+        .get<{ statuses: { context: string; state: string }[] }>(`/repos/${repo}/commits/${pr.head.sha}/status`)
+        .catch(() => ({ statuses: [] })),
+    ]);
+    const add = (name: string, result: 'passed' | 'failed' | 'pending') => {
+      checks.total++;
+      checks[result]++;
+      if (result === 'failed') checks.failing.push(name);
+    };
+    for (const r of runs.check_runs ?? []) {
+      if (r.status !== 'completed') add(r.name, 'pending');
+      else add(r.name, ['success', 'neutral', 'skipped'].includes(r.conclusion ?? '') ? 'passed' : 'failed');
+    }
+    for (const st of status.statuses ?? []) add(st.context, st.state === 'success' ? 'passed' : st.state === 'pending' ? 'pending' : 'failed');
+    return {
+      url,
+      number: pr.number,
+      title: pr.title,
+      state: pr.merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
+      draft: !!pr.draft,
+      changed_files: pr.changed_files ?? null,
+      additions: pr.additions ?? null,
+      deletions: pr.deletions ?? null,
+      mergeable: pr.mergeable,
+      mergeable_state: pr.mergeable_state ?? null,
+      checks,
+    };
+  }
+
+  async showTask(n: number, opts: { pr?: boolean } = {}) {
     const t = await this.hub.task(n);
     const p = await this.hub.project(t.project);
     const [comments, lock, open] = await Promise.all([this.hub.comments(n), this.hub.locks.get(n), this.hub.tasks('open')]);
@@ -578,6 +648,10 @@ export class PmOps {
       resume: resumeOf({ ...view, state: view.state === 'claimed' ? 'ready' : view.state }),
       lock: lock ? { ...stripSha(lock), alive: isAlive(lock, now) } : null,
       worklog: view.worklog,
+      // 待 review 時順便看 PR（讀不到就記下原因，不影響其他內容）
+      ...(opts.pr && view.state === 'in_review' && view.result?.pr_url
+        ? { pr: await this.prStatus(view.result.pr_url).catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) })) }
+        : {}),
     };
   }
 
@@ -706,15 +780,34 @@ export class PmOps {
     n: number,
     decision: 'approve' | 'reject',
     comment = '',
-    opts: { human?: boolean; merge?: boolean; reviewer?: string; viaGitHub?: boolean } = {},
+    opts: {
+      human?: boolean;
+      merge?: boolean;
+      reviewer?: string;
+      viaGitHub?: boolean;
+      /** 「需要你手動確認」裡已經確認的項目（從 0 算）；'all' 表示全部。給了就把勾選結果附在意見後面 */
+      checked?: number[] | 'all';
+    } = {},
   ): Promise<ReviewResult> {
     const { t, p, view } = await this.viewOf(n);
+    const manualChecks = view.result ? extractStructuredResult(view.result).manualChecks : [];
+    if (opts.checked !== undefined) {
+      const bad = opts.checked === 'all' ? [] : opts.checked.filter((i) => !Number.isInteger(i) || i < 0 || i >= manualChecks.length);
+      const asked = opts.checked === 'all' || opts.checked.length > 0;
+      if (asked && !manualChecks.length) throw invalid(`任務 #${n} 的交付沒有「需要你手動確認」的項目，不用 --checked`);
+      if (bad.length) throw invalid(`--checked 的編號 ${bad.map((i) => i + 1).join('、')} 不存在：這次交付有 ${manualChecks.length} 項（從 1 算）`);
+    }
+    const isChecked = (i: number) => opts.checked === 'all' || (opts.checked ?? []).includes(i);
     const me = opts.reviewer ?? (await this.mustManage(p, 'review'));
     if (view.state !== 'in_review') throw conflict(`任務 #${n} 現在是 ${view.state}，只有 in_review（已交付）的任務能 review`);
     if (decision === 'reject' && !comment.trim()) throw invalid('退回要寫意見（--comment）：哪條驗收標準沒達到、要怎麼改');
     if (decision === 'approve' && t.human_review && !opts.human && !opts.viaGitHub) {
       throw forbidden(`任務 #${n} 帶 review:human 標籤，必須由人批准。PM agent 請把意見整理給人看；人確認過了再加 --human`);
     }
+    // apm review 給了 checked（沒寫 --checked 就是空的）：勾選結果附在意見後面，格式跟網頁一樣。
+    // 網頁送來的意見已經附好了，不給 checked，這裡不再附
+    const unconfirmed = opts.checked !== undefined && decision === 'approve' ? manualChecks.filter((_, i) => !isChecked(i)) : [];
+    if (opts.checked !== undefined) comment = reviewCommentWithChecks(comment, manualChecks, isChecked, decision);
     const pr = view.result?.pr_url ?? null;
     let merged = false;
     if (decision === 'approve' && pr && p.merge_on_approve && opts.merge !== false) {
@@ -744,7 +837,7 @@ export class PmOps {
       await this.deliver(p, me, 'completed');
       delivered = true;
     }
-    return { task: n, decision, merged, pr_url: pr, unlocked, delivered };
+    return { task: n, decision, merged, pr_url: pr, unlocked, delivered, ...(unconfirmed.length ? { unconfirmed } : {}) };
   }
 
   /** 上游完成後，依賴都齊了的下游從 pending 改成 ready（狀態推導本來就會這樣算，這裡是讓標籤跟上） */

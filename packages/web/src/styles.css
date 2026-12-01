@@ -1494,3 +1494,80 @@ tbody tr:last-child td {
     padding: 5px 8px;
   }
 }
+
+/* ── 回放：播放控制、這一步改了什麼 ── */
+.replay-btns {
+  display: inline-flex;
+  gap: 4px;
+}
+.replay-btns .ghost {
+  min-width: 30px;
+  padding: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+.replay-btns .ghost:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.replay-caption {
+  order: -1;
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 7px 12px;
+  border: 1px solid rgba(255, 217, 138, 0.35);
+  border-radius: 10px;
+  background: rgba(12, 20, 38, 0.92);
+  font-size: 13px;
+}
+.replay-caption time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.replay-caption em {
+  font-style: normal;
+  color: var(--accent);
+}
+.feed li.current {
+  background: rgba(255, 217, 138, 0.08);
+  border-radius: 6px;
+}
+
+/* ── 審閱卡片：PR 狀態 ── */
+.dc-pr-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.dc-pr-status .chip {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+}
+.dc-pr-status .chip.ok {
+  border-color: rgba(61, 220, 151, 0.5);
+  color: var(--ok);
+}
+.dc-pr-status .chip.bad {
+  border-color: rgba(255, 84, 104, 0.55);
+  color: var(--bad);
+}
+.dc-pr-status .chip.wait {
+  border-color: rgba(247, 201, 72, 0.5);
+  color: #f7c948;
+}
+.dc-pr-status b.add {
+  color: var(--ok);
+  font-weight: 600;
+}
+.dc-pr-status b.del {
+  color: var(--bad);
+  font-weight: 600;
+}

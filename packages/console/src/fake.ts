@@ -84,6 +84,14 @@ export async function startFakeHub(opts: { sim?: boolean; examplesDir?: string; 
           const dice = Math.random();
           if (w.progress >= 100) {
             const pr = gh.openPr(REPO, held.branch, `[${held.project_key}] ${held.title}`, w.owner);
+            // 演示用的 PR 狀態：審閱卡片上會顯示改了多少、CI 過了沒
+            gh.setPrStatus(REPO, Number(pr.split('/').pop()), {
+              stats: { additions: 20 + Math.floor(Math.random() * 300), deletions: Math.floor(Math.random() * 80), changed_files: 1 + Math.floor(Math.random() * 9) },
+              checks: [
+                { name: 'test', status: 'completed', conclusion: Math.random() < 0.85 ? 'success' : 'failure' },
+                { name: 'lint', status: 'completed', conclusion: 'success' },
+              ],
+            });
             await w.ops.submit({
               tldr: `已完成「${held.title}」的開發與自動驗證，批准後會自動合併 PR 並解鎖下游任務。`,
               manual_checks: ['確認介面文字與操作流程符合預期'],

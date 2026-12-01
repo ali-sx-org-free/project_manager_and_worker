@@ -9,7 +9,7 @@
     "build": "vite build",
     "build:single": "vite build --mode single",
     "preview": "vite preview",
-    "test": "tsx --test src/**/*.test.tsx"
+    "test": "tsx --test src/*.test.ts src/**/*.test.tsx"
   },
   "dependencies": {
     "@agent-pm/core": "*",

@@ -149,10 +149,137 @@ function deliveryWorklogSummary(result) {
   if (free) lines.push("", clip(free, 1500));
   return lines.join("\n");
 }
+function reviewCommentWithChecks(comment, manualChecks, checked, decision) {
+  const ticked = manualChecks.filter((_, i) => checked(i)).length;
+  if (!manualChecks.length || decision === "reject" && !ticked) return comment.trim();
+  const list2 = manualChecks.map((x, i) => `- [${checked(i) ? "x" : " "}] ${x}`).join("\n");
+  return [comment.trim(), `\u4EBA\u5DE5\u78BA\u8A8D ${ticked}/${manualChecks.length}\uFF1A
+${list2}`].filter(Boolean).join("\n\n");
+}
 function briefResultSummary(result, maxLen = 140) {
   const base = cleanStr(result.tldr) ?? result.highlights?.find((x) => x.trim())?.trim() ?? cleanStr(result.summary)?.split("\n").find((l) => l.trim() && !l.trim().startsWith("#") && !l.trim().startsWith("<details"))?.trim() ?? cleanStr(result.summary) ?? "";
   const flat = base.replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
   return flat.length > maxLen ? `${flat.slice(0, maxLen - 1)}\u2026` : flat;
+}
+var NONE_RE = /^(無|无|沒有|没有|none|n\/a|-|—|無需人工確認|无需人工确认)$/i;
+function parseBulletItems(block) {
+  const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+  const items = [];
+  for (const l of lines) {
+    const cleaned = l.replace(/^(?:[-*•]|\d+[.)、])\s*(?:\[[ xX]\]\s*)?/, "").trim();
+    if (!cleaned || NONE_RE.test(cleaned)) continue;
+    items.push(cleaned);
+  }
+  return items;
+}
+function formatLegacyWall(text) {
+  if (text.includes("\n") || text.length < 120) return null;
+  const formatted = text.replace(/([。；;！!？?])\s*(\d+[.)、]\s+)/g, "$1\n\n$2").replace(/([。！？])[ \t\u3000]+(?=\S)/g, "$1\n\n");
+  return formatted !== text ? formatted : null;
+}
+function extractStructuredResult(result) {
+  const tldr = cleanStr(result.tldr);
+  const manualChecks = cleanList(result.manual_checks) ?? [];
+  const highlights = cleanList(result.highlights) ?? [];
+  const details = cleanStr(result.details);
+  const summary = cleanStr(result.summary) ?? "";
+  if (tldr || manualChecks.length || highlights.length || details) {
+    const body = freeSummary(result);
+    return {
+      structured: true,
+      tldr,
+      manualChecks,
+      highlights,
+      details,
+      ...body ? { body } : {}
+    };
+  }
+  if (!summary) return { structured: false, manualChecks: [], highlights: [] };
+  let work = summary;
+  const detailBlocks = [];
+  work = work.replace(/<details>\s*(?:<summary>[\s\S]*?<\/summary>)?\s*([\s\S]*?)<\/details>/gi, (_m, inner) => {
+    const cleaned = inner.trim();
+    if (cleaned) detailBlocks.push(cleaned);
+    return "";
+  }).trim();
+  const classifyHeading = (raw) => {
+    const h = raw.replace(/^[#*\s⚠️⚠✅✓]+|[：:*\s]+$/g, "").trim();
+    if (/^(補充說明|补充说明|說明|说明|備註|备注|notes?)$/i.test(h)) return "other";
+    if (/^(結論|结论|總結|总结|tl;?dr|一句話結論|一句话结论)$/i.test(h)) return "tldr";
+    if (/^(需要你確認|需要你确认|需要確認|需要确认|需要人工確認|需要人工确认|人工驗收|人工验收|注意事項|注意事项|風險提示|风险提示|manual[\s_-]?checks?)$/i.test(h))
+      return "manual";
+    if (/^(主要成果|主要改動|主要改动|核心改動|核心改动|核心成果|完成項|完成项|做了什麼|做了什么|highlights?)$/i.test(h)) return "highlights";
+    if (/^(技術自檢明細|技术自检明细|技術明細|技术明细|技術細節|技术细节|驗收明細|验收明细|詳細記錄|详细记录|details?)$/i.test(h)) return "details";
+    return null;
+  };
+  let parsedTldr;
+  const parsedManual = [];
+  const parsedHighlights = [];
+  const parsedDetails = [...detailBlocks];
+  const leftovers = [];
+  let current = "other";
+  const buf = { tldr: [], manual: [], highlights: [], details: [], other: [] };
+  const lines = work.split("\n");
+  let matchedSections = detailBlocks.length > 0;
+  for (const line of lines) {
+    const headingMatch = line.match(/^\s*#{1,4}\s+(.+?)\s*$/);
+    if (headingMatch) {
+      const kind = classifyHeading(headingMatch[1]);
+      if (kind) {
+        current = kind;
+        matchedSections = true;
+        continue;
+      }
+      current = "other";
+    }
+    const boldLabelMatch = line.match(/^\s*\*\*(.+?)\*\*\s*[：:]\s*(.*)$/);
+    if (boldLabelMatch) {
+      const kind = classifyHeading(boldLabelMatch[1]);
+      if (kind) {
+        current = kind;
+        matchedSections = true;
+        if (boldLabelMatch[2].trim()) buf[current].push(boldLabelMatch[2].trim());
+        continue;
+      }
+    }
+    buf[current].push(line);
+  }
+  if (matchedSections) {
+    const tldrText = buf.tldr.join("\n").trim();
+    if (tldrText) parsedTldr = tldrText;
+    const manualText = buf.manual.join("\n").trim();
+    if (manualText) parsedManual.push(...parseBulletItems(manualText));
+    const hiText = buf.highlights.join("\n").trim();
+    if (hiText) parsedHighlights.push(...parseBulletItems(hiText));
+    const detText = buf.details.join("\n").trim();
+    if (detText) parsedDetails.unshift(detText);
+    const otherText = buf.other.join("\n").trim();
+    if (otherText) leftovers.push(otherText);
+    return {
+      structured: Boolean(parsedTldr || parsedManual.length || parsedHighlights.length || parsedDetails.length),
+      tldr: parsedTldr,
+      manualChecks: parsedManual,
+      highlights: parsedHighlights,
+      details: parsedDetails.length ? parsedDetails.join("\n\n") : void 0,
+      body: leftovers.length ? leftovers.join("\n\n") : void 0
+    };
+  }
+  const wallFormatted = formatLegacyWall(summary);
+  if (wallFormatted) {
+    return {
+      structured: false,
+      manualChecks: [],
+      highlights: [],
+      body: wallFormatted,
+      raw: summary
+    };
+  }
+  return {
+    structured: false,
+    manualChecks: [],
+    highlights: [],
+    body: summary
+  };
 }
 
 // packages/core/src/engine.ts
@@ -2411,7 +2538,42 @@ ${note}` : ""}`
       workers: snap.workers.map((w) => ({ id: w.id, owner: w.owner, status: w.status, current_task: w.current_task ? Number(w.current_task) : null, labels: w.labels, last_seen: w.last_seen }))
     };
   }
-  async showTask(n) {
+  /** 交付的 PR 現在怎麼樣：改了多少、檢查過了沒、能不能合併。審的人不用點進 GitHub 就知道 */
+  async prStatus(url) {
+    const m = url.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/);
+    if (!m) throw invalid(`\u4E0D\u662F GitHub PR \u7684\u7DB2\u5740\uFF1A${url}`);
+    const [, repo, num2] = m;
+    const pr = await this.hub.gh.get(`/repos/${repo}/pulls/${num2}`);
+    const checks2 = { total: 0, passed: 0, failed: 0, pending: 0, failing: [] };
+    const [runs, status] = await Promise.all([
+      this.hub.gh.get(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`).catch(() => ({ check_runs: [] })),
+      this.hub.gh.get(`/repos/${repo}/commits/${pr.head.sha}/status`).catch(() => ({ statuses: [] }))
+    ]);
+    const add = (name, result) => {
+      checks2.total++;
+      checks2[result]++;
+      if (result === "failed") checks2.failing.push(name);
+    };
+    for (const r of runs.check_runs ?? []) {
+      if (r.status !== "completed") add(r.name, "pending");
+      else add(r.name, ["success", "neutral", "skipped"].includes(r.conclusion ?? "") ? "passed" : "failed");
+    }
+    for (const st of status.statuses ?? []) add(st.context, st.state === "success" ? "passed" : st.state === "pending" ? "pending" : "failed");
+    return {
+      url,
+      number: pr.number,
+      title: pr.title,
+      state: pr.merged ? "merged" : pr.state === "closed" ? "closed" : "open",
+      draft: !!pr.draft,
+      changed_files: pr.changed_files ?? null,
+      additions: pr.additions ?? null,
+      deletions: pr.deletions ?? null,
+      mergeable: pr.mergeable,
+      mergeable_state: pr.mergeable_state ?? null,
+      checks: checks2
+    };
+  }
+  async showTask(n, opts = {}) {
     const t = await this.hub.task(n);
     const p = await this.hub.project(t.project);
     const [comments, lock, open] = await Promise.all([this.hub.comments(n), this.hub.locks.get(n), this.hub.tasks("open")]);
@@ -2431,7 +2593,9 @@ ${note}` : ""}`
       blocked_reason: view.blocked_reason,
       resume: resumeOf({ ...view, state: view.state === "claimed" ? "ready" : view.state }),
       lock: lock ? { ...stripSha(lock), alive: isAlive(lock, now) } : null,
-      worklog: view.worklog
+      worklog: view.worklog,
+      // 待 review 時順便看 PR（讀不到就記下原因，不影響其他內容）
+      ...opts.pr && view.state === "in_review" && view.result?.pr_url ? { pr: await this.prStatus(view.result.pr_url).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) } : {}
     };
   }
   // ───────────── 重新拆解 ─────────────
@@ -2547,12 +2711,22 @@ ${note}` : ""}`);
   }
   async review(n, decision, comment = "", opts = {}) {
     const { t, p, view } = await this.viewOf(n);
+    const manualChecks = view.result ? extractStructuredResult(view.result).manualChecks : [];
+    if (opts.checked !== void 0) {
+      const bad = opts.checked === "all" ? [] : opts.checked.filter((i) => !Number.isInteger(i) || i < 0 || i >= manualChecks.length);
+      const asked = opts.checked === "all" || opts.checked.length > 0;
+      if (asked && !manualChecks.length) throw invalid(`\u4EFB\u52D9 #${n} \u7684\u4EA4\u4ED8\u6C92\u6709\u300C\u9700\u8981\u4F60\u624B\u52D5\u78BA\u8A8D\u300D\u7684\u9805\u76EE\uFF0C\u4E0D\u7528 --checked`);
+      if (bad.length) throw invalid(`--checked \u7684\u7DE8\u865F ${bad.map((i) => i + 1).join("\u3001")} \u4E0D\u5B58\u5728\uFF1A\u9019\u6B21\u4EA4\u4ED8\u6709 ${manualChecks.length} \u9805\uFF08\u5F9E 1 \u7B97\uFF09`);
+    }
+    const isChecked = (i) => opts.checked === "all" || (opts.checked ?? []).includes(i);
     const me = opts.reviewer ?? await this.mustManage(p, "review");
     if (view.state !== "in_review") throw conflict(`\u4EFB\u52D9 #${n} \u73FE\u5728\u662F ${view.state}\uFF0C\u53EA\u6709 in_review\uFF08\u5DF2\u4EA4\u4ED8\uFF09\u7684\u4EFB\u52D9\u80FD review`);
     if (decision === "reject" && !comment.trim()) throw invalid("\u9000\u56DE\u8981\u5BEB\u610F\u898B\uFF08--comment\uFF09\uFF1A\u54EA\u689D\u9A57\u6536\u6A19\u6E96\u6C92\u9054\u5230\u3001\u8981\u600E\u9EBC\u6539");
     if (decision === "approve" && t.human_review && !opts.human && !opts.viaGitHub) {
       throw forbidden(`\u4EFB\u52D9 #${n} \u5E36 review:human \u6A19\u7C64\uFF0C\u5FC5\u9808\u7531\u4EBA\u6279\u51C6\u3002PM agent \u8ACB\u628A\u610F\u898B\u6574\u7406\u7D66\u4EBA\u770B\uFF1B\u4EBA\u78BA\u8A8D\u904E\u4E86\u518D\u52A0 --human`);
     }
+    const unconfirmed = opts.checked !== void 0 && decision === "approve" ? manualChecks.filter((_, i) => !isChecked(i)) : [];
+    if (opts.checked !== void 0) comment = reviewCommentWithChecks(comment, manualChecks, isChecked, decision);
     const pr = view.result?.pr_url ?? null;
     let merged = false;
     if (decision === "approve" && pr && p.merge_on_approve && opts.merge !== false) {
@@ -2588,7 +2762,7 @@ ${comment.trim()}
       await this.deliver(p, me, "completed");
       delivered = true;
     }
-    return { task: n, decision, merged, pr_url: pr, unlocked, delivered };
+    return { task: n, decision, merged, pr_url: pr, unlocked, delivered, ...unconfirmed.length ? { unconfirmed } : {} };
   }
   /** 上游完成後，依賴都齊了的下游從 pending 改成 ready（狀態推導本來就會這樣算，這裡是讓標籤跟上） */
   async unlockDependents(done) {
@@ -2912,6 +3086,11 @@ var FakeGitHub = class {
     pr.state = "closed";
     pr.merged_by = user;
   }
+  /** 模擬 PR 的改動統計和 CI 檢查結果 */
+  setPrStatus(full, n, st) {
+    const pr = this.repo(full).pulls.get(n);
+    Object.assign(pr, st);
+  }
   pull(full, n) {
     return this.repo(full).pulls.get(n);
   }
@@ -3146,6 +3325,13 @@ var FakeGitHub = class {
       const list2 = [...r.pulls.values()].filter((x) => state === "all" || x.state === state).filter((x) => !head || `${r.owner}:${x.head}` === head);
       return reply(200, page(list2.map((x) => this.pullJson(r, x))));
     }
+    mm = rest.match(/^\/commits\/([\w.-]+)\/(check-runs|status)$/);
+    if (mm && method === "GET") {
+      const pr = [...r.pulls.values()].find((x) => x.sha === mm[1]);
+      if (mm[2] === "status") return reply(200, { state: "pending", statuses: [] });
+      const runs = pr?.checks ?? [];
+      return reply(200, { total_count: runs.length, check_runs: runs });
+    }
     mm = rest.match(/^\/pulls\/(\d+)(\/.*)?$/);
     if (mm) {
       const pr = r.pulls.get(Number(mm[1]));
@@ -3217,6 +3403,11 @@ var FakeGitHub = class {
       merged: x.merged,
       merged_by: x.merged_by ? { login: x.merged_by } : null,
       mergeable: x.mergeable,
+      mergeable_state: x.mergeable ? "clean" : "dirty",
+      draft: !!x.draft,
+      additions: x.stats?.additions ?? 0,
+      deletions: x.stats?.deletions ?? 0,
+      changed_files: x.stats?.changed_files ?? 0,
       html_url: `https://github.com/${r.owner}/${r.name}/pull/${x.number}`,
       head: { ref: x.head, sha: x.sha },
       base: { ref: x.base },
@@ -3519,6 +3710,23 @@ function out(data, text) {
   if (text && tty() && !forceJson) process.stdout.write(text() + "\n");
   else process.stdout.write(JSON.stringify(data, null, 2) + "\n");
 }
+function prLine(pr) {
+  const parts = [];
+  if (pr.state !== "open") parts.push(pr.state === "merged" ? "\u5DF2\u5408\u4F75" : "\u5DF2\u95DC\u9589\uFF08\u6C92\u5408\u4F75\uFF09");
+  if (pr.draft) parts.push("\u8349\u7A3F");
+  if (pr.changed_files !== null) parts.push(`${pr.changed_files} \u500B\u6A94\u6848 +${pr.additions ?? 0} \u2212${pr.deletions ?? 0}`);
+  const c = pr.checks;
+  if (!c.total) parts.push("\u6C92\u6709 CI \u6AA2\u67E5");
+  else if (c.failed) parts.push(`\u6AA2\u67E5 ${c.failed} \u9805\u5931\u6557\uFF08${c.failing.slice(0, 3).join("\u3001")}${c.failing.length > 3 ? "\u2026" : ""}\uFF09`);
+  else if (c.pending) parts.push(`\u6AA2\u67E5\u9032\u884C\u4E2D ${c.passed}/${c.total}`);
+  else parts.push(`\u6AA2\u67E5\u5168\u90E8\u901A\u904E\uFF08${c.total} \u9805\uFF09`);
+  if (pr.state === "open") {
+    if (pr.mergeable === false || pr.mergeable_state === "dirty") parts.push("\u6709\u885D\u7A81\uFF0C\u5408\u4F75\u4E0D\u4E86");
+    else if (pr.mergeable_state === "behind") parts.push("\u843D\u5F8C\u65BC\u76EE\u6A19\u5206\u652F");
+    else if (pr.mergeable === null) parts.push("GitHub \u9084\u5728\u7B97\u80FD\u4E0D\u80FD\u5408\u4F75");
+  }
+  return parts.join(" \xB7 ");
+}
 var fmtTime = (t) => t ? new Date(t).toLocaleString() : "\u2014";
 var fmtLeft = (s) => s === null || s === void 0 ? "" : s <= 0 ? "\u5DF2\u904E\u671F" : s < 120 ? `${s} \u79D2` : `${Math.round(s / 60)} \u5206`;
 var pad = (s, n) => {
@@ -3687,7 +3895,8 @@ PM
   apm task add <\u9805\u76EE> --key k --title "\u2026" [--desc "\u2026"] [--acceptance "\u2026"] [--caps code] [--deps api,#57] [--human]
   apm task edit <\u7DE8\u865F> [--title \u2026] [--desc \u2026] [--acceptance \u2026] [--caps \u2026] [--deps \u2026] [--human true|false]
   apm task cancel <\u7DE8\u865F> [--note "\u2026"]
-  apm review <\u7DE8\u865F> --approve|--reject [--comment "\u2026"] [--human] [--no-merge]
+  apm review <\u7DE8\u865F> --approve|--reject [--comment "\u2026"] [--checked 1,3|all] [--human] [--no-merge]
+                                 --checked\uFF1A\u4EA4\u4ED8\u88E1\u300C\u9700\u8981\u4F60\u624B\u52D5\u78BA\u8A8D\u300D\u5DF2\u78BA\u8A8D\u7684\u7DE8\u865F\uFF08apm task show \u5217\u51FA\uFF09\uFF0C\u7D50\u679C\u8A18\u9032 review \u8A18\u9304
   apm unblock <\u7DE8\u865F> [--note "\u2026"]
   apm revoke <\u7DE8\u865F> [--note "\u2026"]          \u6536\u56DE\u6B63\u5728\u57F7\u884C\u7684\u4EFB\u52D9
   apm reconcile [--dry-run]               \u8B93\u6A19\u7C64\u8DDF\u4E0A\u9396\uFF0C\u88DC\u4E0A\u5728 GitHub \u7DB2\u9801\u4E0A\u505A\u7684 PR review
@@ -4111,7 +4320,8 @@ ${r.hint}` : ""}`);
     const f = ctx.args.flags;
     const pm = ctx.pm();
     if (sub === "show") {
-      const r = await pm.showTask(taskNo(ref));
+      const r = await pm.showTask(taskNo(ref), { pr: true });
+      const checks2 = r.result ? extractStructuredResult(r.result).manualChecks : [];
       out(
         r,
         () => [
@@ -4126,6 +4336,10 @@ ${r.acceptance}` : "",
 \u4EA4\u4ED8\uFF1A
 ${formatResultMarkdown(r.result)}${r.result.pr_url ? `
 PR\uFF1A${r.result.pr_url}` : ""}` : "",
+          r.pr ? `PR \u72C0\u614B\uFF1A${"error" in r.pr ? `\u8B80\u4E0D\u5230\uFF08${r.pr.error}\uFF09` : prLine(r.pr)}` : "",
+          checks2.length && r.state === "in_review" ? `
+\u4EBA\u5DE5\u78BA\u8A8D\u9805\uFF08apm review --checked \u7528\u9019\u4E9B\u7DE8\u865F\uFF09\uFF1A
+${checks2.map((x, i) => `  ${i + 1}. ${x}`).join("\n")}` : "",
           r.blocked_reason ? `
 \u53D7\u963B\uFF1A${r.blocked_reason}` : "",
           r.worklog.length ? `
@@ -4178,10 +4392,23 @@ ${r.worklog.map((e) => `  ${fmtTime(e.at)} ${e.worker_id} ${e.kind === "checkpoi
     const decision = f.approve === true ? "approve" : f.reject === true ? "reject" : str(f, "decision");
     if (decision !== "approve" && decision !== "reject") throw new UsageError('\u7528\u6CD5\uFF1Aapm review <\u7DE8\u865F> --approve \u6216 --reject --comment "\u610F\u898B"');
     const comment = str(f, "comment") ?? "";
-    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : void 0 });
+    const rawChecked = list(f, "checked");
+    let checked = [];
+    if (rawChecked?.length === 1 && rawChecked[0] === "all") checked = "all";
+    else if (rawChecked) {
+      checked = rawChecked.map((x) => {
+        const v = Number(x);
+        if (!Number.isInteger(v) || v < 1) throw new UsageError(`--checked \u8981\u5BEB\u7DE8\u865F\uFF08\u5F9E 1 \u7B97\uFF0C\u4F8B\u5982 --checked 1,3\uFF09\u6216 all\uFF0C\u300C${x}\u300D\u4E0D\u5C0D`);
+        return v - 1;
+      });
+    }
+    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : void 0, checked });
     out(
       r,
-      () => r.decision === "approve" ? `#${r.task} \u901A\u904E${r.merged ? "\uFF0CPR \u5DF2\u5408\u4F75" : ""}${r.unlocked.length ? `\uFF1B\u89E3\u9396 ${r.unlocked.map((x) => `#${x}`).join("\u3001")}` : ""}${r.delivered ? "\uFF1B\u9805\u76EE\u5168\u90E8\u5B8C\u6210\uFF0C\u5DF2\u4EA4\u4ED8" : ""}` : `#${r.task} \u5DF2\u9000\u56DE\u4FEE\u6539`
+      () => [
+        r.decision === "approve" ? `#${r.task} \u901A\u904E${r.merged ? "\uFF0CPR \u5DF2\u5408\u4F75" : ""}${r.unlocked.length ? `\uFF1B\u89E3\u9396 ${r.unlocked.map((x) => `#${x}`).join("\u3001")}` : ""}${r.delivered ? "\uFF1B\u9805\u76EE\u5168\u90E8\u5B8C\u6210\uFF0C\u5DF2\u4EA4\u4ED8" : ""}` : `#${r.task} \u5DF2\u9000\u56DE\u4FEE\u6539`,
+        r.unconfirmed?.length ? `\u6CE8\u610F\uFF1A${r.unconfirmed.length} \u9805\u4EBA\u5DE5\u78BA\u8A8D\u6C92\u6709\u6A19\u8A18\u70BA\u5DF2\u78BA\u8A8D\uFF08\u5DF2\u8A18\u5728 review \u8A18\u9304\u88E1\uFF09\uFF1A${r.unconfirmed.join("\uFF1B")}` : ""
+      ].filter(Boolean).join("\n")
     );
   },
   async unblock(ctx) {

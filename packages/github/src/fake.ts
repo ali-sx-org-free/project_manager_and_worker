@@ -42,6 +42,10 @@ interface FPull {
   user: string;
   reviews: { user: string; state: string; body: string; submitted_at: number }[];
   sha: string;
+  draft?: boolean;
+  stats?: { additions: number; deletions: number; changed_files: number };
+  /** CI 檢查（check runs） */
+  checks?: { name: string; status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }[];
 }
 interface FRepo {
   owner: string;
@@ -152,6 +156,12 @@ export class FakeGitHub {
     pr.merged = true;
     pr.state = 'closed';
     pr.merged_by = user;
+  }
+
+  /** 模擬 PR 的改動統計和 CI 檢查結果 */
+  setPrStatus(full: string, n: number, st: { stats?: FPull['stats']; checks?: FPull['checks']; mergeable?: boolean; draft?: boolean }) {
+    const pr = this.repo(full).pulls.get(n)!;
+    Object.assign(pr, st);
   }
 
   pull(full: string, n: number) {
@@ -412,6 +422,13 @@ export class FakeGitHub {
         .filter((x) => !head || `${r.owner}:${x.head}` === head);
       return reply(200, page(list.map((x) => this.pullJson(r, x))));
     }
+    mm = rest.match(/^\/commits\/([\w.-]+)\/(check-runs|status)$/);
+    if (mm && method === 'GET') {
+      const pr = [...r.pulls.values()].find((x) => x.sha === mm![1]);
+      if (mm[2] === 'status') return reply(200, { state: 'pending', statuses: [] });
+      const runs = pr?.checks ?? [];
+      return reply(200, { total_count: runs.length, check_runs: runs });
+    }
     mm = rest.match(/^\/pulls\/(\d+)(\/.*)?$/);
     if (mm) {
       const pr = r.pulls.get(Number(mm[1]));
@@ -487,6 +504,11 @@ export class FakeGitHub {
       merged: x.merged,
       merged_by: x.merged_by ? { login: x.merged_by } : null,
       mergeable: x.mergeable,
+      mergeable_state: x.mergeable ? 'clean' : 'dirty',
+      draft: !!x.draft,
+      additions: x.stats?.additions ?? 0,
+      deletions: x.stats?.deletions ?? 0,
+      changed_files: x.stats?.changed_files ?? 0,
       html_url: `https://github.com/${r.owner}/${r.name}/pull/${x.number}`,
       head: { ref: x.head, sha: x.sha },
       base: { ref: x.base },

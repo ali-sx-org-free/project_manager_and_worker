@@ -87,12 +87,13 @@ allowed-tools: Bash(apm *), Bash(apm:*)
 ## 4. Review
 
 1. `apm status` 找出 `in_review` 的任務，逐個 `apm task show <編號>`。
-2. 看交付：優先看結構化欄位 `result.tldr`（結論）、`result.manual_checks`（需人工確認事項）、`result.highlights`（主要成果）和 `result.details`（技術自檢明細），兼容舊任務的 `result.summary`；有 `result.pr_url` 就看 PR：`gh pr view <網址>`、`gh pr diff <網址>`、`gh pr checks <網址>`。
+2. `apm task show` 待 review 時會多一行「PR 狀態」（改了幾個檔案、CI 檢查、有沒有衝突），檢查失敗或有衝突通常直接退回。
+   看交付：優先看結構化欄位 `result.tldr`（結論）、`result.manual_checks`（需人工確認事項）、`result.highlights`（主要成果）和 `result.details`（技術自檢明細），兼容舊任務的 `result.summary`；有 `result.pr_url` 就看 PR：`gh pr view <網址>`、`gh pr diff <網址>`、`gh pr checks <網址>`。
 3. **逐條對照 `acceptance`** 判斷。需要的話在本機 checkout PR 跑測試（`gh pr checkout <網址>`，跑完切回原分支）。
 4. 決定：
    - 都達到：`apm review <編號> --approve --comment "簡短評語"`。開了 `merge_on_approve` 時 apm 會合併 PR；合併失敗（衝突、檢查沒過）會報錯，這時退回並請 worker rebase，或告訴使用者。批准後依賴它的任務自動解鎖；項目最後一個任務批准後，項目自動交付（Issue 關閉）。
    - 沒達到：`apm review <編號> --reject --comment "哪條驗收標準沒達到、具體要怎麼改"`。意見會同時留在任務和 PR 上，任務優先還給原來的 worker。
-5. **帶 `human_review` 的任務你不能批准**（apm 會拒絕）。把你的檢查結果用白話整理給使用者：一句話結論（批准後會發生什麼）、需要使用者親自手動確認的事項（優先突出 `result.manual_checks`）、每條驗收標準的結論、PR 鏈接與你的建議。使用者明確說「批准」後才加 `--human` 執行。
+5. **帶 `human_review` 的任務你不能批准**（apm 會拒絕）。把你的檢查結果用白話整理給使用者：一句話結論（批准後會發生什麼）、需要使用者親自手動確認的事項（優先突出 `result.manual_checks`）、每條驗收標準的結論、PR 鏈接與你的建議。使用者明確說「批准」後才加 `--human` 執行。使用者確認了哪幾項人工確認，就用 `--checked` 記下來（編號看 `apm task show` 的「人工確認項」，全部確認寫 `--checked all`）：`apm review <編號> --approve --human --checked 1,2 --comment "…"`。勾選結果會記進 review 記錄，格式跟管理端網頁上打勾一樣；沒確認的項目 apm 會提醒並記成未勾。
 6. 不要在 GitHub 網頁上用你的身分點 Approve；統一用 `apm review`，記錄才完整。人在 PR 頁面上 Approve、Request changes 或直接合併也可以，`apm reconcile` 會把結果補到任務上。
 
 ## 5. 受阻、失聯和調整

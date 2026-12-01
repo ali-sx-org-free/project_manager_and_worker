@@ -4,14 +4,16 @@ import {
   extractStructuredResult,
   INTERRUPT_LABEL,
   PRIORITY_LABEL,
+  reviewCommentWithChecks,
   ROLE_LABEL,
   TASK_STATES,
+  type PmEvent,
   type Project,
   type Task,
   type TaskState,
 } from '@agent-pm/core';
 import { backend } from '../backend.ts';
-import { reviewQueue, sortedProjects, useRole, useStore, useWorld, visibleProjects, workerOrder, type World } from '../store.ts';
+import { fx, reviewQueue, sortedProjects, taskBefore, useRole, useStore, useWorld, visibleProjects, workerOrder, type World } from '../store.ts';
 import { EVENT_COLOR, STATE_META, WORKER_COLORS, fmtDateTime, fmtTime } from '../theme.ts';
 import { DeliveryCard } from './DeliveryCard.tsx';
 import { Markdown } from './Markdown.tsx';
@@ -267,11 +269,11 @@ export function Feed() {
       </div>
       {shown.length === 0 && <p className="muted">{onlyAlerts ? '暫無告警事件' : '等待第一個事件…'}</p>}
       <ul>
-        {shown.map((e) => {
+        {shown.map((e, i) => {
           const isLong = e.message.length > 52;
           const isOpen = !!expanded[e.id];
           return (
-            <li key={e.id}>
+            <li key={e.id} className={replayIdx !== null && i === 0 ? 'current' : undefined}>
               <i style={{ background: EVENT_COLOR[e.type] ?? '#8b98b5' }} />
               <time title={new Date(e.ts).toLocaleString('zh-Hant')}>{fmtDateTime(e.ts)}</time>
               <div className="feed-msg">
@@ -422,35 +424,118 @@ export function OverviewPanel() {
 
 // ───────────────────────── 時間軸回放 ─────────────────────────
 
+const REPLAY_SPEEDS = [1, 2, 4, 8];
+
+/** 回放這一步改了什麼：任務狀態、進度的前後對比 */
+function replayChange(events: PmEvent[], idx: number, e: PmEvent): string {
+  if (e.type === 'project_created') return `新項目 · ${e.tasks?.length ?? 0} 個任務`;
+  if (e.type === 'project_delivered') return '項目交付';
+  if (!e.task) return '';
+  const before = taskBefore(events, idx, e.task.id);
+  if (!before) return `新任務 · ${STATE_META[e.task.state].label}`;
+  const parts: string[] = [];
+  if (before.state !== e.task.state) parts.push(`${STATE_META[before.state].label} → ${STATE_META[e.task.state].label}`);
+  if (before.progress !== e.task.progress) parts.push(`進度 ${before.progress}% → ${e.task.progress}%`);
+  if (before.reviews.length < e.task.reviews.length) {
+    const r = e.task.reviews.at(-1)!;
+    if (r.comment) parts.push(`意見：${r.comment.split('\n')[0].slice(0, 40)}`);
+  }
+  return parts.join(' · ');
+}
+
 export function Timeline() {
   const events = useStore((s) => s.events);
   const replayIdx = useStore((s) => s.replayIdx);
   const set = useStore((s) => s.set);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
   const value = replayIdx ?? events.length;
-  const at = value > 0 ? events[Math.min(value, events.length) - 1] : undefined;
+  const at = replayIdx !== null && value > 0 ? events[Math.min(value, events.length) - 1] : undefined;
+  const go = (v: number) => set({ replayIdx: v >= events.length ? null : Math.max(0, v) });
+
+  // 播放：一步一步往前走，走到最後回到實時
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setInterval(() => {
+      const { replayIdx: cur, events: all, set: put } = useStore.getState();
+      if (cur === null || cur + 1 >= all.length) {
+        setPlaying(false);
+        put({ replayIdx: null });
+        return;
+      }
+      put({ replayIdx: cur + 1 });
+    }, 1200 / speed);
+    return () => clearInterval(timer);
+  }, [playing, speed]);
+
+  // 回放走到哪一步，那一步改到的任務就在 3D 場景裡閃一下
+  const atTask = at?.task_id;
+  useEffect(() => {
+    if (atTask) fx.flashes.set(atTask, performance.now());
+  }, [replayIdx, atTask]);
+
+  const change = at ? replayChange(events, value, at) : '';
   return (
-    <div className="timeline">
-      <label htmlFor="replay">回放</label>
-      <input
-        id="replay"
-        type="range"
-        min={0}
-        max={events.length}
-        value={value}
-        onChange={(e) => {
-          const v = Number(e.target.value);
-          set({ replayIdx: v >= events.length ? null : v });
-        }}
-      />
-      <span className="when">
-        {replayIdx === null ? '實時' : at ? `${fmtDateTime(at.ts)} · 第 ${value}/${events.length} 條` : '起點'}
-      </span>
-      {replayIdx !== null && (
-        <button className="ghost" onClick={() => set({ replayIdx: null })}>
-          回到實時
-        </button>
+    <>
+      {at && (
+        <div className="replay-caption" role="status">
+          <time>{fmtDateTime(at.ts)}</time>
+          {at.task_id ? (
+            <button className="link" onClick={() => set({ selected: at.task_id })}>
+              {at.message}
+            </button>
+          ) : (
+            <span>{at.message}</span>
+          )}
+          {change && <em>{change}</em>}
+        </div>
       )}
-    </div>
+      <div className="timeline">
+        <label htmlFor="replay">回放</label>
+        <div className="replay-btns">
+          <button className="ghost" title="上一步" disabled={!events.length || value === 0} onClick={() => go(value - 1)}>
+            ‹
+          </button>
+          <button
+            className="ghost"
+            title={playing ? '暫停' : replayIdx === null ? '從頭播放' : '繼續播放'}
+            disabled={!events.length}
+            onClick={() => {
+              if (!playing && replayIdx === null) set({ replayIdx: 0 });
+              setPlaying(!playing);
+            }}
+          >
+            {playing ? '⏸' : '▶'}
+          </button>
+          <button className="ghost" title="下一步" disabled={replayIdx === null} onClick={() => go(value + 1)}>
+            ›
+          </button>
+          <button className="ghost" title="播放速度" onClick={() => setSpeed(REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length])}>
+            ×{speed}
+          </button>
+        </div>
+        <input
+          id="replay"
+          type="range"
+          min={0}
+          max={events.length}
+          value={value}
+          onChange={(e) => go(Number(e.target.value))}
+        />
+        <span className="when">{replayIdx === null ? '實時' : at ? `第 ${value}/${events.length} 條` : '起點'}</span>
+        {replayIdx !== null && (
+          <button
+            className="ghost"
+            onClick={() => {
+              setPlaying(false);
+              set({ replayIdx: null });
+            }}
+          >
+            回到實時
+          </button>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -542,12 +627,7 @@ export function SidePanel() {
   const manualChecks = task.result ? extractStructuredResult(task.result).manualChecks : [];
   const unchecked = manualChecks.filter((_, i) => !checked[i]).length;
   /** 把勾選結果附在 review 意見後面，記進 hub。退回時只有勾過的才附（告訴 worker 哪些已經沒問題） */
-  const reviewComment = (decision: 'approve' | 'reject') => {
-    const ticked = manualChecks.length - unchecked;
-    if (!manualChecks.length || (decision === 'reject' && !ticked)) return comment;
-    const list = manualChecks.map((x, i) => `- [${checked[i] ? 'x' : ' '}] ${x}`).join('\n');
-    return [comment.trim(), `人工確認 ${ticked}/${manualChecks.length}：\n${list}`].filter(Boolean).join('\n\n');
-  };
+  const reviewComment = (decision: 'approve' | 'reject') => reviewCommentWithChecks(comment, manualChecks, (i) => !!checked[i], decision);
   /** review 成功後跳到隊列裡的下一個（沒有就留在原地看結果） */
   const review = async (decision: 'approve' | 'reject') => {
     const rest = queue.filter((t) => t.id !== task.id);
@@ -675,6 +755,7 @@ export function SidePanel() {
       {reviewTop && task.result && (
         <div className="review-stage">
           <DeliveryCard
+            taskId={task.id}
             result={task.result}
             submitterName={name(task.result.submitted_by)}
             prominent
@@ -759,7 +840,7 @@ export function SidePanel() {
           <>
             <dt>交付</dt>
             <dd>
-              <DeliveryCard result={task.result} submitterName={name(task.result.submitted_by)} />
+              <DeliveryCard taskId={task.id} result={task.result} submitterName={name(task.result.submitted_by)} />
             </dd>
           </>
         )}

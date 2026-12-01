@@ -14,6 +14,7 @@ import {
   type HubSnapshot,
   type Hub,
   type Plan,
+  type PrStatus,
   type WorkerMeta,
 } from '@agent-pm/github';
 
@@ -369,6 +370,18 @@ export class ConsoleServer {
     return {};
   }
 
+  /** 審閱卡片上的 PR 狀態。GitHub API 有額度，同一個 PR 一分鐘內只查一次 */
+  private prCache = new Map<string, { at: number; data: PrStatus }>();
+  private async prOf(n: number, fresh: boolean): Promise<PrStatus | null> {
+    const url = this.snap?.tasks.find((t) => t.number === n)?.result?.pr_url;
+    if (!url) return null;
+    const hit = this.prCache.get(url);
+    if (hit && !fresh && Date.now() - hit.at < 60_000) return hit.data;
+    const data = await this.pm.prStatus(url);
+    this.prCache.set(url, { at: Date.now(), data });
+    return data;
+  }
+
   private async route(method: string, url: URL, body: Record<string, unknown>, actAs: string | null): Promise<unknown> {
     const p = url.pathname;
     const id = (s: string) => {
@@ -392,6 +405,8 @@ export class ConsoleServer {
       if (p === '/api/users') return this.snap!.users;
       let m = p.match(/^\/api\/tasks\/(\d+)$/);
       if (m) return this.pm.showTask(id(m[1]));
+      m = p.match(/^\/api\/tasks\/(\d+)\/pr$/);
+      if (m) return this.prOf(id(m[1]), url.searchParams.get('fresh') === '1');
       if (p === '/api/hub/members') return this.pm.collaborators();
       m = p.match(/^\/api\/tasks\/claimable$/);
       if (m) throw new PmError('invalid', '管理端不領任務：worker 用 apm claim');

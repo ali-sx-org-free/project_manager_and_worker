@@ -647,3 +647,65 @@ test('只填結構化欄位：meta 的 summary 是不含明細的精簡版；退
   assert.match(again.resume!.summary, /- 建立接口\n- 列表接口/);
   assert.match(again.resume!.summary, /需要人工確認：看一下文案/);
 });
+
+test('apm review --checked：人工確認的勾選記進 review 記錄，格式跟網頁一樣；沒確認的會列出來', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'a', title: 'A', caps: ['code'] }, { key: 'b', title: 'B', caps: ['code'] }] }));
+  const alice = worker('alice', 'checks-worker', ['code']);
+  await alice.join();
+  await alice.claim(tasks[0].number);
+  await alice.submit({ tldr: '完成', manual_checks: ['看文案', '試手機版'], open_pr: false });
+
+  await assert.rejects(pm.review(tasks[0].number, 'approve', '', { checked: [5] }), /編號 6 不存在/);
+  // 退回仍然要寫原因，勾選結果不能代替
+  await assert.rejects(pm.review(tasks[0].number, 'reject', '', { checked: [0] }), /退回要寫意見/);
+
+  const r = await pm.review(tasks[0].number, 'approve', '可以', { checked: [0] });
+  assert.deepEqual(r.unconfirmed, ['試手機版']);
+  const shown = await pm.showTask(tasks[0].number);
+  assert.equal(shown.reviews.at(-1)!.comment, '可以\n\n人工確認 1/2：\n- [x] 看文案\n- [ ] 試手機版');
+  const comment = [...gh.repo(hubName).comments.values()].filter((c) => c.issue === tasks[0].number).at(-1)!.body;
+  assert.match(comment, /- \[x\] 看文案/);
+
+  // 沒有人工確認項的交付，給 --checked 會提醒
+  await alice.claim(tasks[1].number);
+  await alice.submit({ tldr: '完成', open_pr: false });
+  await assert.rejects(pm.review(tasks[1].number, 'approve', '', { checked: 'all' }), /沒有「需要你手動確認」/);
+  const plain = await pm.review(tasks[1].number, 'approve', '', { checked: [] });
+  assert.equal(plain.unconfirmed, undefined);
+});
+
+test('PR 狀態：改動統計、CI 檢查、能不能合併；待 review 時 task show 會一起帶上', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'api', title: '留言 API', caps: ['code'] }] }));
+  const alice = worker('alice', 'pr-worker', ['code']);
+  await alice.join();
+  await alice.claim();
+  const url = gh.openPr(hubName, `project/guestbook/api-${tasks[0].number}`, '[guestbook] 留言 API', 'alice');
+  const n = Number(url.split('/').pop());
+  gh.setPrStatus(hubName, n, {
+    stats: { additions: 120, deletions: 30, changed_files: 5 },
+    checks: [
+      { name: 'test', status: 'completed', conclusion: 'success' },
+      { name: 'lint', status: 'completed', conclusion: 'failure' },
+      { name: 'e2e', status: 'in_progress', conclusion: null },
+    ],
+    mergeable: false,
+  });
+  await alice.submit({ tldr: '完成', pr_url: url });
+
+  const st = await pm.prStatus(url);
+  assert.equal(st.state, 'open');
+  assert.equal(st.changed_files, 5);
+  assert.equal(st.additions, 120);
+  assert.deepEqual(st.checks, { total: 3, passed: 1, failed: 1, pending: 1, failing: ['lint'] });
+  assert.equal(st.mergeable, false);
+
+  const shown = await pm.showTask(tasks[0].number, { pr: true });
+  assert.ok(shown.pr && !('error' in shown.pr));
+  assert.equal(shown.pr.checks.failed, 1);
+  // 不要求就不查 PR（省 API 額度）
+  assert.equal((await pm.showTask(tasks[0].number)).pr, undefined);
+});

@@ -8,7 +8,20 @@ export const fx = {
   pulses: new Map<string, number>(),
   /** worker id → 最近一次心跳時間 */
   heartbeats: new Map<string, number>(),
+  /** task id → 這個任務剛發生變化的時間：節點閃一下，回放時一眼看出這一步改了誰 */
+  flashes: new Map<string, number>(),
 };
+
+/** 回放第 idx 條（從 1 算）事件時，這個任務在事件之前的樣子；找不到就是 null（事件之前還不存在） */
+export function taskBefore(events: PmEvent[], idx: number, taskId: string): Task | null {
+  for (let i = idx - 2; i >= 0; i--) {
+    const e = events[i];
+    if (e.task?.id === taskId) return e.task;
+    const t = e.tasks?.find((x) => x.id === taskId);
+    if (t) return t;
+  }
+  return null;
+}
 
 export type Mode = 'connecting' | 'live' | 'demo' | 'denied';
 
@@ -130,6 +143,7 @@ export const useStore = create<State>((set, get) => ({
     const world: World = { projects: { ...s.projects }, tasks: { ...s.tasks }, workers: { ...s.workers } };
     applyTo(world, e);
 
+    if (e.id > 0 && e.task_id) fx.flashes.set(e.task_id, performance.now());
     if (e.type === 'review_approved' && e.task_id) {
       // 完成時沿連線向下游放一道光
       const now = performance.now();

@@ -173,6 +173,20 @@ export function deliveryWorklogSummary(result: Pick<TaskResult, 'summary' | 'tld
   return lines.join('\n');
 }
 
+/** review 意見後面附上「需要你手動確認」的勾選結果。網頁和 apm review 用同一個格式，hub 上的記錄才一致。
+ *  批准時一律附上（沒勾的也列出來，記錄誰批准時哪些沒確認）；退回時只有勾過的才附，告訴 worker 哪些已經沒問題 */
+export function reviewCommentWithChecks(
+  comment: string,
+  manualChecks: string[],
+  checked: (index: number) => boolean,
+  decision: 'approve' | 'reject',
+): string {
+  const ticked = manualChecks.filter((_, i) => checked(i)).length;
+  if (!manualChecks.length || (decision === 'reject' && !ticked)) return comment.trim();
+  const list = manualChecks.map((x, i) => `- [${checked(i) ? 'x' : ' '}] ${x}`).join('\n');
+  return [comment.trim(), `人工確認 ${ticked}/${manualChecks.length}：\n${list}`].filter(Boolean).join('\n\n');
+}
+
 /** 取一句話短摘要（給列表、接力記錄、通知使用） */
 export function briefResultSummary(result: Pick<TaskResult, 'summary' | 'tldr' | 'highlights'>, maxLen = 140): string {
   const base =

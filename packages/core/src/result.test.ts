@@ -11,6 +11,7 @@ import {
   hasResultContent,
   normalizeResultInput,
   RESULT_LIMITS,
+  reviewCommentWithChecks,
 } from './result.ts';
 
 test('結構化交付規範化與 Markdown 合成：只填結構化欄位也能產出完整 summary', () => {
@@ -152,4 +153,13 @@ test('Markdown 模板裡不認識的標題會結束上一段，不會被吞進�
   });
   assert.deepEqual(view.highlights, ['做了 A']);
   assert.match(view.body ?? '', /### 測試結果\n全部通過/);
+});
+
+test('review 意見附上人工確認：批准一律附、退回只附勾過的', () => {
+  const items = ['看文案', '試手機版'];
+  assert.equal(reviewCommentWithChecks('好', items, (i) => i === 0, 'approve'), '好\n\n人工確認 1/2：\n- [x] 看文案\n- [ ] 試手機版');
+  assert.equal(reviewCommentWithChecks('', items, () => false, 'approve'), '人工確認 0/2：\n- [ ] 看文案\n- [ ] 試手機版');
+  assert.equal(reviewCommentWithChecks('文案要改', items, () => false, 'reject'), '文案要改');
+  assert.match(reviewCommentWithChecks('文案要改', items, (i) => i === 1, 'reject'), /人工確認 1\/2：\n- \[ \] 看文案\n- \[x\] 試手機版/);
+  assert.equal(reviewCommentWithChecks('好', [], () => true, 'approve'), '好');
 });
