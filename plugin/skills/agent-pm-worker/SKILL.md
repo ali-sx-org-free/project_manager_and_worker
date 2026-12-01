@@ -127,8 +127,26 @@ fi
 
 1. 對照 `acceptance` 逐條自查，該跑的測試跑一遍。
 2. 最後一次 commit、`apm heartbeat`、push。
-3. `apm submit --summary "做了什麼；逐條對照驗收標準的結果；分支和最後的 commit"`。
-   - 寫代碼的任務：任務分支上還沒有 PR 時，**apm 會自己用任務分支開一個**（標題是 `git.pr_title`，正文是你的 summary 加 `git.pr_body_footer`，目標是 `git.base` 或預設分支），返回的 `pr_url` 就是它。想自己寫 PR 說明的話，先 `gh pr create --repo <git.repo> --head "$B" …`，再把網址傳給 `--pr`。
+3. **用「審批人視角」結構化交付**（不要把所有技術自檢流水帳擠成一整段單行文字！）：
+   - 優先使用結構化參數或 JSON 檔（`-f delivery.json`）提交，把**結論**、**需人工確認事項**、**核心成果**和**技術自檢明細**分開：
+
+     ```bash
+     apm submit \
+       --tldr "一句話白話結論：做完了什麼、系統現在處於什麼狀態、點批准意味著什麼" \
+       --manual-check "需要審批人親自手動確認的事項 1（沒有就省略此參數）" \
+       --manual-check "需要審批人親自手動確認的事項 2" \
+       --highlight "用白話列出主要成果或核心改動 1" \
+       --highlight "主要成果或核心改動 2（共 3～5 條）" \
+       --details-file /tmp/details.md
+     ```
+
+   - 各欄位寫作要求：
+     - **`--tldr`**（必填）：1～2 句人話，讓非一線執行者 3 秒看懂「現在做到哪了、批准會發生什麼」。不要堆雜湊、檔名、遷移號。
+     - **`--manual-check`**（可重複）：凡是本次**未執行**、**需人類手動驗收**或**有風險**的項目，必須單獨列出來（前端會高亮置頂顯示，不讓它埋在段落末尾）；沒有就省略。
+     - **`--highlight`**（可重複）：3～5 條簡短白話要點，說明核心成果。
+     - **`--details` / `--details-file`**（可選，填 `-` 從 stdin 讀）：哈希校驗、資料庫遷移號、測試命令輸出、分支與最後 commit 等完整技術證據全放這裡（前端預設折疊，備查用）。
+     - 也可寫成 JSON 檔一次提交：`apm submit -f delivery.json`（鍵為 `tldr`、`manual_checks`、`highlights`、`details`、`pr_url`）；若只寫自由 Markdown 說明，請用 `--summary-file 說明.md`（或 `--summary -` 從 stdin 讀），遵循 `### 結論`、`### ⚠️ 需要你確認`、`### 主要成果`、`<details><summary>技術自檢明細</summary>...</details>` 分段。
+   - 寫代碼的任務：任務分支上還沒有 PR 時，**apm 會自己用任務分支開一個**（標題是 `git.pr_title`，正文是你的結構化交付說明加 `git.pr_body_footer`，目標是 `git.base` 或預設分支），返回的 `pr_url` 就是它。想自己寫 PR 說明的話，先 `gh pr create --repo <git.repo> --head "$B" …`，再把網址傳給 `--pr`。
    - 返回裡有 `pr_error` 而這是寫代碼的任務：多半是分支沒推上去。檢查 `git push` 的結果，在回報裡告訴使用者。
    - 交付後任務進入待 review，你就不再持有它了，`keepalive` 會自己退出。
 

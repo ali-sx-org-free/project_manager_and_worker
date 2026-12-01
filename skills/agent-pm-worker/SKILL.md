@@ -146,7 +146,13 @@ fi
    ```
 
    開不了 PR（沒有 `gh`、沒權限），就在 summary 裡寫上分支和 commit，不要卡在這裡。
-4. `submit_result`：`summary` 寫做了什麼、逐條對照驗收標準的結果、分支和 commit；有 PR 就填 `pr_url`。任務進入 `in_review`，你就不再持有它了。
+4. **`submit_result`**（用「審批人視角」結構化交付，不要把所有技術自檢流水帳擠成一整段）：
+   - `tldr`：1～2 句人話結論（做完了什麼、系統現在狀態、點批准意味著什麼）。
+   - `manual_checks`（字串陣列，沒有就省略）：凡是本次未執行、需要審批人親自手動驗收或有風險的項目，單獨列出來高亮提醒。
+   - `highlights`（字串陣列）：3～5 條白話要點，概述核心成果。
+   - `details`（Markdown）：雜湊、資料庫遷移號、逐條驗收自查證據、分支與 commit 等技術明細放這裡（前端預設折疊備查）。
+   - `pr_url`：有 PR 就填 PR 鏈接；已填 `tldr` 時 `summary` 可省略（系統會自動組裝兼容的 Markdown `summary`）。
+   任務進入 `in_review`，你就不再持有它了。
 
 **受阻**（任務本身做不下去：缺權限、缺資料、需要人類決定）：commit、`heartbeat`、push、`save_checkpoint`，然後 `report_blocked`，`reason` 寫清楚缺什麼、需要誰做什麼決定。
 

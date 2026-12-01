@@ -84,7 +84,16 @@ export async function startFakeHub(opts: { sim?: boolean; examplesDir?: string; 
           const dice = Math.random();
           if (w.progress >= 100) {
             const pr = gh.openPr(REPO, held.branch, `[${held.project_key}] ${held.title}`, w.owner);
-            await w.ops.submit({ summary: `完成「${held.title}」，對照驗收標準逐條自查通過`, pr_url: pr });
+            await w.ops.submit({
+              tldr: `已完成「${held.title}」的開發與自動驗證，批准後會自動合併 PR 並解鎖下游任務。`,
+              manual_checks: ['確認介面文字與操作流程符合預期'],
+              highlights: [
+                `實作「${held.title}」核心功能並推送到任務分支`,
+                '補齊單元測試，既有回歸測試全部通過',
+              ],
+              details: `- 分支：\`${held.branch}\`\n- 自動測試：全部通過\n- 變更檢查：無額外依賴與破壞性改動`,
+              pr_url: pr,
+            });
           } else if (dice < 0.05) {
             await w.ops.block('需要 PM 確認介面的欄位命名');
           } else if (dice < 0.1) {

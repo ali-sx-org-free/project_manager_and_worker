@@ -90,9 +90,18 @@ test('MCP + WebSocket：PM 拆解、worker 領取交付、PM review，事件實�
   await call('submit_result', {
     worker_id: 'mcp-w',
     task_id: claimed.task.id,
-    summary: '完成',
+    tldr: '第一步已完成並通過測試',
+    manual_checks: ['確認輸出格式'],
+    highlights: ['建立核心模組', '補齊單元測試'],
+    details: 'npm test 全部通過',
     pr_url: 'https://github.com/example/repo/pull/1',
   });
+  const afterSubmit = await httpApi(base).getTask(claimed.task.id);
+  assert.equal(afterSubmit.result?.tldr, '第一步已完成並通過測試');
+  assert.deepEqual(afterSubmit.result?.manual_checks, ['確認輸出格式']);
+  assert.deepEqual(afterSubmit.result?.highlights, ['建立核心模組', '補齊單元測試']);
+  assert.equal(afterSubmit.result?.details, 'npm test 全部通過');
+  assert.match(afterSubmit.result?.summary ?? '', /### 結論/);
   await assert.rejects(call('heartbeat', { worker_id: 'mcp-w', task_id: claimed.task.id }), /lease_lost/);
 
   const reviewed = await call('review_task', { task_id: claimed.task.id, decision: 'approve', comment: '可以' });

@@ -548,3 +548,43 @@ test('雲端環境在 Issue 和留言最後自動加頁腳：照樣能建項目�
   const done = await pm.review(ui.number, 'approve', '好');
   assert.equal(done.delivered, true);
 });
+
+test('結構化交付：tldr / manual_checks / highlights / details 經 hub 留言往返不遺失，且留言排版為可讀 Markdown', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject({
+    key: 'ops-upgrade',
+    title: '升級正式伺服器',
+    contributors: ['alice'],
+    tasks: [{ key: 'upgrade', title: '升到 v0.12.2', caps: ['ops'], human_review: true }],
+  });
+  const alice = worker('alice', 'ops-worker', ['ops']);
+  await alice.join();
+  const claimed = (await alice.claim())!;
+  assert.equal(claimed.task.number, tasks[0].number);
+
+  await alice.submit({
+    tldr: '正式伺服器已升至 v0.12.2，點批准即可結案。',
+    manual_checks: ['重跑既有場景', '檢查 Portal 資料夾操作'],
+    highlights: ['完成備份與雜湊校驗', '執行原地升級並通過健康檢查'],
+    details: 'DB migration: 0022 -> 0023\nintegrity_check: ok',
+    open_pr: false,
+  });
+
+  const shown = await pm.showTask(tasks[0].number);
+  assert.ok(shown.result);
+  assert.equal(shown.result.tldr, '正式伺服器已升至 v0.12.2，點批准即可結案。');
+  assert.deepEqual(shown.result.manual_checks, ['重跑既有場景', '檢查 Portal 資料夾操作']);
+  assert.deepEqual(shown.result.highlights, ['完成備份與雜湊校驗', '執行原地升級並通過健康檢查']);
+  assert.equal(shown.result.details, 'DB migration: 0022 -> 0023\nintegrity_check: ok');
+  assert.match(shown.result.summary, /### 結論/);
+  assert.match(shown.result.summary, /### ⚠️ 需要你確認/);
+
+  // 留言給人看的 Markdown 也應包含可折疊技術明細與核對清單
+  const comments = [...gh.repo(hubName).comments.values()]
+    .filter((c) => c.issue === tasks[0].number)
+    .sort((a, b) => a.id - b.id);
+  const submitComment = comments.at(-1)!.body;
+  assert.match(submitComment, /- \[ \] 重跑既有場景/);
+  assert.match(submitComment, /<details>\n<summary>技術自檢明細<\/summary>/);
+});

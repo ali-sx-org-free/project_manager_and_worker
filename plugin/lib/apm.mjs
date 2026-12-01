@@ -1,11 +1,127 @@
 #!/usr/bin/env node
-// apm 0.2.1 · agent-pm 命令行（由 scripts/build-apm.mjs 從 packages/github 打包，不要手改）
+// apm 0.2.2 · agent-pm 命令行（由 scripts/build-apm.mjs 從 packages/github 打包，不要手改）
 
 // packages/github/src/cli.ts
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync as existsSync3, mkdirSync as mkdirSync3, readFileSync as readFileSync2, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2, hostname as hostname2 } from "node:os";
 import { dirname as dirname3, join as join4, resolve } from "node:path";
+
+// packages/core/src/types.ts
+var PmError = class extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+    this.name = "PmError";
+  }
+  code;
+};
+
+// packages/core/src/result.ts
+var cleanStr = (v) => {
+  if (typeof v !== "string") return void 0;
+  const s = v.replace(/\r\n/g, "\n").trim();
+  return s ? s : void 0;
+};
+var cleanList = (v) => {
+  if (!Array.isArray(v)) return void 0;
+  const items = v.map((x) => typeof x === "string" ? x.replace(/\r\n/g, "\n").trim() : "").filter(Boolean);
+  return items.length ? items : void 0;
+};
+function formatResultMarkdown(r) {
+  const tldr = cleanStr(r.tldr);
+  const manualChecks = cleanList(r.manual_checks);
+  const highlights = cleanList(r.highlights);
+  const details = cleanStr(r.details);
+  const summary = cleanStr(r.summary);
+  const hasStructured = !!(tldr || manualChecks?.length || highlights?.length || details);
+  if (!hasStructured) return summary ?? "";
+  const parts = [];
+  if (tldr) parts.push(`### \u7D50\u8AD6
+
+${tldr}`);
+  if (manualChecks?.length) {
+    parts.push(`### \u26A0\uFE0F \u9700\u8981\u4F60\u78BA\u8A8D
+
+${manualChecks.map((x) => `- [ ] ${x}`).join("\n")}`);
+  }
+  if (highlights?.length) {
+    parts.push(`### \u4E3B\u8981\u6210\u679C
+
+${highlights.map((x) => `- ${x}`).join("\n")}`);
+  }
+  if (summary && summary !== tldr && !details) {
+    parts.push(summary);
+  }
+  if (details) {
+    parts.push(`<details>
+<summary>\u6280\u8853\u81EA\u6AA2\u660E\u7D30</summary>
+
+${details}
+</details>`);
+  }
+  return parts.join("\n\n");
+}
+function normalizeResultInput(input) {
+  const tldr = cleanStr(input.tldr);
+  const manual_checks = cleanList(input.manual_checks);
+  const highlights = cleanList(input.highlights);
+  const details = cleanStr(input.details);
+  const pr_url = cleanStr(input.pr_url);
+  const rawSummary = cleanStr(input.summary);
+  const hasStructured = !!(tldr || manual_checks?.length || highlights?.length || details);
+  const summary = rawSummary ?? (hasStructured ? formatResultMarkdown({ tldr, manual_checks, highlights, details }) : "");
+  return {
+    summary,
+    ...tldr ? { tldr } : {},
+    ...manual_checks ? { manual_checks } : {},
+    ...highlights ? { highlights } : {},
+    ...details ? { details } : {},
+    ...pr_url ? { pr_url } : {}
+  };
+}
+function hasResultContent(input) {
+  const n = normalizeResultInput(input);
+  return Boolean(n.summary || n.tldr || n.manual_checks?.length || n.highlights?.length || n.details);
+}
+function briefResultSummary(result, maxLen = 140) {
+  const base = cleanStr(result.tldr) ?? result.highlights?.find((x) => x.trim())?.trim() ?? cleanStr(result.summary)?.split("\n").find((l) => l.trim() && !l.trim().startsWith("#") && !l.trim().startsWith("<details"))?.trim() ?? cleanStr(result.summary) ?? "";
+  const flat = base.replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
+  return flat.length > maxLen ? `${flat.slice(0, maxLen - 1)}\u2026` : flat;
+}
+
+// packages/core/src/engine.ts
+var INTERRUPT_LABEL = {
+  lease_expired: "\u65B7\u7DDA\uFF0C\u79DF\u7D04\u8D85\u6642",
+  interrupted: "\u88AB\u4EBA\u5DE5\u6253\u65B7",
+  usage_limit: "\u7528\u91CF\u984D\u5EA6\u7528\u5B8C",
+  released: "\u4E3B\u52D5\u91CB\u653E",
+  blocked: "\u53D7\u963B",
+  error: "agent \u7570\u5E38\u9000\u51FA",
+  changes_requested: "review \u9000\u56DE"
+};
+function buildResume(task) {
+  const checkpoints = task.worklog.filter((e) => e.kind === "checkpoint");
+  const latest = checkpoints.at(-1);
+  if (!latest) return null;
+  const last = checkpoints.filter((e) => !e.auto).at(-1) ?? latest;
+  const auto = checkpoints.filter((e) => e.auto).at(-1);
+  const stop = task.worklog.at(-1)?.kind === "interrupted" ? task.worklog.at(-1) : null;
+  const rejected = task.state === "changes_requested" || task.reviews.at(-1)?.decision === "reject";
+  return {
+    from_worker: task.last_assignee ?? last.worker_id,
+    reason: stop?.reason ?? (rejected ? "changes_requested" : null),
+    handoff_note: stop?.summary ?? null,
+    progress: task.progress,
+    summary: last.summary,
+    next_steps: last.next_steps ?? null,
+    auto_note: auto && auto !== last ? auto.summary : null,
+    branch: task.branch,
+    commit: [...checkpoints].reverse().find((e) => e.commit)?.commit ?? null,
+    artifacts: [...new Set(checkpoints.flatMap((e) => e.artifacts ?? []))],
+    checkpoints: checkpoints.length
+  };
+}
 
 // packages/github/src/client.ts
 import { execFileSync } from "node:child_process";
@@ -894,49 +1010,6 @@ var Hub = class {
   }
 };
 
-// packages/core/src/types.ts
-var PmError = class extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-    this.name = "PmError";
-  }
-  code;
-};
-
-// packages/core/src/engine.ts
-var INTERRUPT_LABEL = {
-  lease_expired: "\u65B7\u7DDA\uFF0C\u79DF\u7D04\u8D85\u6642",
-  interrupted: "\u88AB\u4EBA\u5DE5\u6253\u65B7",
-  usage_limit: "\u7528\u91CF\u984D\u5EA6\u7528\u5B8C",
-  released: "\u4E3B\u52D5\u91CB\u653E",
-  blocked: "\u53D7\u963B",
-  error: "agent \u7570\u5E38\u9000\u51FA",
-  changes_requested: "review \u9000\u56DE"
-};
-function buildResume(task) {
-  const checkpoints = task.worklog.filter((e) => e.kind === "checkpoint");
-  const latest = checkpoints.at(-1);
-  if (!latest) return null;
-  const last = checkpoints.filter((e) => !e.auto).at(-1) ?? latest;
-  const auto = checkpoints.filter((e) => e.auto).at(-1);
-  const stop = task.worklog.at(-1)?.kind === "interrupted" ? task.worklog.at(-1) : null;
-  const rejected = task.state === "changes_requested" || task.reviews.at(-1)?.decision === "reject";
-  return {
-    from_worker: task.last_assignee ?? last.worker_id,
-    reason: stop?.reason ?? (rejected ? "changes_requested" : null),
-    handoff_note: stop?.summary ?? null,
-    progress: task.progress,
-    summary: last.summary,
-    next_steps: last.next_steps ?? null,
-    auto_note: auto && auto !== last ? auto.summary : null,
-    branch: task.branch,
-    commit: [...checkpoints].reverse().find((e) => e.commit)?.commit ?? null,
-    artifacts: [...new Set(checkpoints.flatMap((e) => e.artifacts ?? []))],
-    checkpoints: checkpoints.length
-  };
-}
-
 // packages/github/src/derive.ts
 function entriesOf(comments) {
   const out2 = [];
@@ -1016,8 +1089,17 @@ function replay(entries) {
         r.assignee = null;
         r.last_assignee = m.worker;
         r.progress = 100;
-        r.result = { summary: m.summary, pr_url: m.pr_url || void 0, submitted_by: m.worker, submitted_at: e.at };
-        log({ kind: "checkpoint", worker_id: m.worker, attempt: m.attempt, at: e.at, summary: `\u4EA4\u4ED8\uFF1A${m.summary}`, progress: 100 });
+        const norm = normalizeResultInput({
+          summary: m.summary,
+          tldr: m.tldr,
+          manual_checks: m.manual_checks,
+          highlights: m.highlights,
+          details: m.details,
+          pr_url: m.pr_url
+        });
+        r.result = { ...norm, submitted_by: m.worker, submitted_at: e.at };
+        const brief = briefResultSummary(r.result, 240) || norm.summary;
+        log({ kind: "checkpoint", worker_id: m.worker, attempt: m.attempt, at: e.at, summary: `\u4EA4\u4ED8\uFF1A${brief}`, progress: 100 });
         break;
       }
       case "blocked": {
@@ -1693,19 +1775,34 @@ Task: ${taskRef}`
     await this.updateRoster({ current_task: null }).catch(() => void 0);
   }
   async submit(r) {
-    if (!r.summary?.trim()) throw new Error("\u4EA4\u4ED8\u9700\u8981 --summary\uFF1A\u505A\u4E86\u4EC0\u9EBC\u3001\u600E\u9EBC\u9A57\u8B49\u3001\u5C0D\u7167\u9A57\u6536\u6A19\u6E96\u7684\u7D50\u679C");
+    const norm = normalizeResultInput(r);
+    if (!hasResultContent(norm)) {
+      throw new Error("\u4EA4\u4ED8\u9700\u8981\u8AAA\u660E\u5167\u5BB9\uFF1A\u8ACB\u586B --tldr / --highlight / --summary\uFF08\u6216 -f delivery.json / --summary-file\uFF09");
+    }
+    const rendered = formatResultMarkdown(norm);
     const s = this.requireHeld();
     await this.writeLock(s, "submitted");
-    let pr = r.pr_url || await this.findPr(s);
+    let pr = norm.pr_url || await this.findPr(s);
     let created = false;
     let prError;
     if (!pr && r.open_pr !== false) {
-      const o = await this.openPr(s, r.summary.trim());
+      const o = await this.openPr(s, rendered);
       pr = o.url;
       created = !!o.url;
       prError = o.error;
     }
-    const meta = { kind: "submitted", attempt: s.attempt, worker: this.me.id, summary: r.summary.trim(), pr_url: pr ?? void 0, at: this.hub.now() };
+    const meta = {
+      kind: "submitted",
+      attempt: s.attempt,
+      worker: this.me.id,
+      summary: norm.summary,
+      ...norm.tldr ? { tldr: norm.tldr } : {},
+      ...norm.manual_checks?.length ? { manual_checks: norm.manual_checks } : {},
+      ...norm.highlights?.length ? { highlights: norm.highlights } : {},
+      ...norm.details ? { details: norm.details } : {},
+      pr_url: pr ?? void 0,
+      at: this.hub.now()
+    };
     await this.hub.comment(
       s.task,
       meta,
@@ -1713,7 +1810,7 @@ Task: ${taskRef}`
 
 PR\uFF1A${pr}` : ""}
 
-${r.summary.trim()}`
+${rendered}`
     );
     const t = await this.hub.task(s.task);
     await this.hub.setStatus(t, "in_review");
@@ -3137,7 +3234,7 @@ async function selftest() {
 }
 
 // packages/github/src/cli.ts
-var VERSION = "0.2.1";
+var VERSION = "0.2.2";
 if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY && !process.env.APM_NO_REEXEC && Number(process.versions.node.split(".")[0]) >= 22) {
   const r = spawnSync(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
     stdio: "inherit",
@@ -3222,6 +3319,18 @@ var list = (f, k) => {
   const v = f[k];
   if (v === void 0 || typeof v === "boolean") return void 0;
   return (Array.isArray(v) ? v : [v]).flatMap((x) => x.split(",")).map((x) => x.trim()).filter(Boolean);
+};
+var rawList = (f, ...keys) => {
+  const out2 = [];
+  for (const k of keys) {
+    const v = f[k];
+    if (v === void 0 || typeof v === "boolean") continue;
+    for (const item of Array.isArray(v) ? v : [v]) {
+      const s = item.trim();
+      if (s) out2.push(s);
+    }
+  }
+  return out2.length ? out2 : void 0;
 };
 var num = (f, k) => {
   const v = str(f, k);
@@ -3436,7 +3545,8 @@ Worker
   apm keepalive                  \u5728\u5F8C\u53F0\u8DD1\uFF1A\u5B9A\u6642\u7E8C\u7D04\uFF0C\u4EFB\u52D9\u7D50\u675F\u6216\u88AB\u63A5\u624B\u6642\u9000\u51FA
   apm heartbeat                  \u624B\u52D5\u7E8C\u7D04
   apm checkpoint --summary "\u2026" [--next "\u2026"] [--progress 60] [--commit abc123] [--artifact \u8DEF\u5F91]
-  apm submit --summary "\u2026" [--pr \u7DB2\u5740] [--no-open-pr]   \u9084\u6C92\u6709 PR \u6642\u81EA\u52D5\u7528\u4EFB\u52D9\u5206\u652F\u958B\u4E00\u500B
+  apm submit --tldr "\u4E00\u53E5\u8A71\u7D50\u8AD6" [--highlight "\u6210\u679C\u8981\u9EDE"] [--manual-check "\u9700\u4EBA\u5DE5\u78BA\u8A8D\u9805"] [--details-file \u660E\u7D30.md] [--pr \u7DB2\u5740]
+             \uFF08\u4E5F\u53EF\u7528 -f delivery.json \u6216 --summary-file \u8AAA\u660E.md / --summary "\u2026"\uFF1B\u6A94\u540D\u5BEB - \u5F9E stdin \u8B80\u53D6\uFF1B\u52A0 --no-open-pr \u4E0D\u81EA\u52D5\u958B PR\uFF09
   apm block --reason "\u2026"
   apm release [--reason usage_limit|interrupted|released|error] [--note "\u4EA4\u63A5\u8AAA\u660E"]
   apm current                    \u624B\u4E0A\u7684\u4EFB\u52D9
@@ -3721,8 +3831,50 @@ ${why.slice(0, 10).map((x) => `#${x.number}\uFF1A${x.reason}`).join("\n")}` : ""
     out(r, () => `#${r.task} \u6AA2\u67E5\u9EDE\u5DF2\u4FDD\u5B58\uFF08${r.progress}%\uFF09\uFF0C\u79DF\u7D04\u5230 ${fmtTime(r.lease_expires_at)}`);
   },
   async submit(ctx) {
+    const f = ctx.args.flags;
+    let usedStdin = false;
+    const readFileOrStdin = (p, flagName) => {
+      if (p === "-") {
+        if (usedStdin) throw new UsageError(`\u4E0D\u80FD\u540C\u6642\u628A\u591A\u500B\u53C3\u6578\u8A2D\u6210\u300C-\u300D\uFF08\u885D\u7A81\u5728 ${flagName}\uFF09`);
+        usedStdin = true;
+        return readFileSync2(0, "utf8");
+      }
+      return readFileSync2(p, "utf8");
+    };
+    let fromFile = {};
+    const jsonFile = str(f, "file");
+    if (jsonFile) {
+      let parsed;
+      try {
+        parsed = JSON.parse(readFileOrStdin(jsonFile, "-f"));
+      } catch (err) {
+        throw new UsageError(`\u89E3\u6790 -f ${jsonFile} \u7684 JSON \u5931\u6557\uFF1A${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new UsageError(`-f ${jsonFile} \u5FC5\u9808\u662F JSON \u7269\u4EF6\uFF08\u652F\u63F4 tldr / manual_checks / highlights / details / summary / pr_url\uFF09`);
+      }
+      fromFile = parsed;
+    }
+    const summaryFile = str(f, "summary-file");
+    const summaryRaw = str(f, "summary");
+    const summary = summaryFile ? readFileOrStdin(summaryFile, "--summary-file") : summaryRaw === "-" ? readFileOrStdin("-", "--summary") : summaryRaw ?? fromFile.summary;
+    const detailsFile = str(f, "details-file");
+    const detailsRaw = str(f, "details");
+    const details = detailsFile ? readFileOrStdin(detailsFile, "--details-file") : detailsRaw === "-" ? readFileOrStdin("-", "--details") : detailsRaw ?? fromFile.details;
+    const tldr = str(f, "tldr") ?? fromFile.tldr;
+    const manualChecks = rawList(f, "manual-check", "manual-checks") ?? fromFile.manual_checks;
+    const highlights = rawList(f, "highlight", "highlights") ?? fromFile.highlights;
+    const prUrl = str(f, "pr") ?? fromFile.pr_url;
     const w = await ctx.worker();
-    const r = await w.submit({ summary: str(ctx.args.flags, "summary") ?? "", pr_url: str(ctx.args.flags, "pr"), open_pr: ctx.args.flags["open-pr"] !== false });
+    const r = await w.submit({
+      summary,
+      tldr,
+      manual_checks: manualChecks,
+      highlights,
+      details,
+      pr_url: prUrl,
+      open_pr: f["open-pr"] !== false
+    });
     out(r, () => `#${r.task} \u5DF2\u4EA4\u4ED8\uFF0C\u7B49\u5F85 review${r.pr_url ? `\uFF1A${r.pr_url}${r.pr_created ? "\uFF08apm \u958B\u7684 PR\uFF09" : ""}` : `\uFF08\u6C92\u6709 PR${r.pr_error ? `\uFF1A${r.pr_error}` : ""}\uFF09`}`);
   },
   async block(ctx) {
@@ -3824,7 +3976,8 @@ ${r.hint}` : ""}`);
 \u9A57\u6536\u6A19\u6E96\uFF1A
 ${r.acceptance}` : "",
           r.result ? `
-\u4EA4\u4ED8\uFF1A${r.result.summary}${r.result.pr_url ? `
+\u4EA4\u4ED8\uFF1A
+${formatResultMarkdown(r.result)}${r.result.pr_url ? `
 PR\uFF1A${r.result.pr_url}` : ""}` : "",
           r.blocked_reason ? `
 \u53D7\u963B\uFF1A${r.blocked_reason}` : "",

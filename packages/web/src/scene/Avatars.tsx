@@ -58,9 +58,11 @@ export function WorkerAvatar({ worker, color, dock, target }: WorkerProps) {
     }
   });
 
-  const status = offline ? '離線' : target ? null : worker.busy_elsewhere ? '忙於其他項目' : '閒置';
+  const status = offline ? '离线' : target ? null : worker.busy_elsewhere ? '忙于其他项目' : '闲置';
+  const shortName = worker.name.length > 16 ? `${worker.name.slice(0, 15)}…` : worker.name;
+  const subParts = [status, worker.machine && worker.machine !== worker.name ? worker.machine : null].filter(Boolean);
   return (
-    <group ref={group} position={[dock[0], 0.75, dock[2]]} scale={1.25}>
+    <group ref={group} position={[dock[0], 0.75, dock[2]]} scale={1.15}>
       {/* 身體 */}
       <mesh castShadow>
         <sphereGeometry args={[0.3, 28, 20]} />
@@ -100,12 +102,15 @@ export function WorkerAvatar({ worker, color, dock, target }: WorkerProps) {
       </mesh>
 
       <Label
-        position={[0, status ? 1.42 : 1.1, 0]}
+        position={[0, subParts.length ? 1.45 : 1.12, 0]}
         dot={offline ? '#5d6a86' : color}
-        opacity={offline ? 0.6 : 1}
+        border={offline ? 'rgba(93,106,134,0.35)' : 'rgba(140,170,230,0.35)'}
+        opacity={offline ? 0.72 : 1}
         lines={[
-          { text: `${worker.name} · ${worker.machine}`, size: 12, weight: 600 },
-          ...(status ? [{ text: status, size: 10, color: offline ? '#ff8b98' : '#9fb0d4' }] : []),
+          { text: shortName, size: 12, weight: 600 },
+          ...(subParts.length
+            ? [{ text: subParts.join(' · '), size: 10, color: offline ? '#ff8b98' : '#9fb0d4' }]
+            : []),
         ]}
       />
     </group>
@@ -162,9 +167,9 @@ export function PmAvatar({ position, reviewing }: { position: Vec3; reviewing: {
           dot={PM_COLOR}
           border="rgba(255,217,138,0.5)"
           lines={[
-            { text: 'PM · 項目管理員', size: 16, weight: 700 },
+            { text: 'PM · 项目管理员', size: 16, weight: 700 },
             {
-              text: reviewing.length ? `正在 review ${reviewing.length} 個交付` : '拆解 · review · 交付',
+              text: reviewing.length ? `正在 review ${reviewing.length} 个交付` : '拆解 · review · 交付',
               size: 12,
               color: reviewing.length ? purple : '#c9b98a',
             },

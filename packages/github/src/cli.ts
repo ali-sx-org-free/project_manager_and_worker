@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import type { InterruptReason, ProjectRole } from '@agent-pm/core';
+import { formatResultMarkdown, type InterruptReason, type ProjectRole, type TaskResultInput } from '@agent-pm/core';
 import { resolveToken } from './client.ts';
 import { Hub } from './hub.ts';
 import { apmHome, defaultWorkerId, loadConfig, saveConfig, StateFile, type LocalConfig } from './local.ts';
@@ -17,7 +17,7 @@ import { PmOps, type Plan, type PlanTask } from './pm.ts';
 import { LeaseLost, NothingHeld, WorkerOps, type WorkerIdentity } from './worker.ts';
 import { selftest } from './selftest.ts';
 
-export const VERSION = '0.2.1';
+export const VERSION = '0.2.2';
 
 // ───────────────────────── 走代理的環境 ─────────────────────────
 
@@ -124,6 +124,19 @@ const list = (f: Args['flags'], k: string): string[] | undefined => {
     .flatMap((x) => x.split(','))
     .map((x) => x.trim())
     .filter(Boolean);
+};
+/** 可重複參數，不按逗號切開（適合放自然語言句子，例如 --highlight / --manual-check） */
+const rawList = (f: Args['flags'], ...keys: string[]): string[] | undefined => {
+  const out: string[] = [];
+  for (const k of keys) {
+    const v = f[k];
+    if (v === undefined || typeof v === 'boolean') continue;
+    for (const item of Array.isArray(v) ? v : [v]) {
+      const s = item.trim();
+      if (s) out.push(s);
+    }
+  }
+  return out.length ? out : undefined;
 };
 const num = (f: Args['flags'], k: string): number | undefined => {
   const v = str(f, k);
@@ -374,7 +387,8 @@ Worker
   apm keepalive                  在後台跑：定時續約，任務結束或被接手時退出
   apm heartbeat                  手動續約
   apm checkpoint --summary "…" [--next "…"] [--progress 60] [--commit abc123] [--artifact 路徑]
-  apm submit --summary "…" [--pr 網址] [--no-open-pr]   還沒有 PR 時自動用任務分支開一個
+  apm submit --tldr "一句話結論" [--highlight "成果要點"] [--manual-check "需人工確認項"] [--details-file 明細.md] [--pr 網址]
+             （也可用 -f delivery.json 或 --summary-file 說明.md / --summary "…"；檔名寫 - 從 stdin 讀取；加 --no-open-pr 不自動開 PR）
   apm block --reason "…"
   apm release [--reason usage_limit|interrupted|released|error] [--note "交接說明"]
   apm current                    手上的任務
@@ -671,8 +685,63 @@ const commands: Record<string, Handler> = {
   },
 
   async submit(ctx) {
+    const f = ctx.args.flags;
+    let usedStdin = false;
+    const readFileOrStdin = (p: string, flagName: string): string => {
+      if (p === '-') {
+        if (usedStdin) throw new UsageError(`不能同時把多個參數設成「-」（衝突在 ${flagName}）`);
+        usedStdin = true;
+        return readFileSync(0, 'utf8');
+      }
+      return readFileSync(p, 'utf8');
+    };
+
+    let fromFile: TaskResultInput = {};
+    const jsonFile = str(f, 'file');
+    if (jsonFile) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileOrStdin(jsonFile, '-f'));
+      } catch (err) {
+        throw new UsageError(`解析 -f ${jsonFile} 的 JSON 失敗：${err instanceof Error ? err.message : String(err)}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new UsageError(`-f ${jsonFile} 必須是 JSON 物件（支援 tldr / manual_checks / highlights / details / summary / pr_url）`);
+      }
+      fromFile = parsed as TaskResultInput;
+    }
+
+    const summaryFile = str(f, 'summary-file');
+    const summaryRaw = str(f, 'summary');
+    const summary = summaryFile
+      ? readFileOrStdin(summaryFile, '--summary-file')
+      : summaryRaw === '-'
+        ? readFileOrStdin('-', '--summary')
+        : (summaryRaw ?? fromFile.summary);
+
+    const detailsFile = str(f, 'details-file');
+    const detailsRaw = str(f, 'details');
+    const details = detailsFile
+      ? readFileOrStdin(detailsFile, '--details-file')
+      : detailsRaw === '-'
+        ? readFileOrStdin('-', '--details')
+        : (detailsRaw ?? fromFile.details);
+
+    const tldr = str(f, 'tldr') ?? fromFile.tldr;
+    const manualChecks = rawList(f, 'manual-check', 'manual-checks') ?? fromFile.manual_checks;
+    const highlights = rawList(f, 'highlight', 'highlights') ?? fromFile.highlights;
+    const prUrl = str(f, 'pr') ?? fromFile.pr_url;
+
     const w = await ctx.worker();
-    const r = await w.submit({ summary: str(ctx.args.flags, 'summary') ?? '', pr_url: str(ctx.args.flags, 'pr'), open_pr: ctx.args.flags['open-pr'] !== false });
+    const r = await w.submit({
+      summary,
+      tldr,
+      manual_checks: manualChecks,
+      highlights,
+      details,
+      pr_url: prUrl,
+      open_pr: f['open-pr'] !== false,
+    });
     out(r, () => `#${r.task} 已交付，等待 review${r.pr_url ? `：${r.pr_url}${r.pr_created ? '（apm 開的 PR）' : ''}` : `（沒有 PR${r.pr_error ? `：${r.pr_error}` : ''}）`}`);
   },
 
@@ -776,7 +845,9 @@ const commands: Record<string, Handler> = {
           '',
           r.description,
           r.acceptance ? `\n驗收標準：\n${r.acceptance}` : '',
-          r.result ? `\n交付：${r.result.summary}${r.result.pr_url ? `\nPR：${r.result.pr_url}` : ''}` : '',
+          r.result
+            ? `\n交付：\n${formatResultMarkdown(r.result)}${r.result.pr_url ? `\nPR：${r.result.pr_url}` : ''}`
+            : '',
           r.blocked_reason ? `\n受阻：${r.blocked_reason}` : '',
           r.worklog.length ? `\n接力記錄：\n${r.worklog.map((e) => `  ${fmtTime(e.at)} ${e.worker_id} ${e.kind === 'checkpoint' ? `${e.progress}% ${e.summary}` : `中斷（${e.reason}）${e.summary}`}`).join('\n')}` : '',
         ]

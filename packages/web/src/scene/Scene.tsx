@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { PRIORITY_LABEL } from '@agent-pm/core';
 import { computeLayout, dockZ, pmPosition, type Bounds, type Lane, type Vec3 } from '../layout.ts';
-import { sortedProjects, useStore, useWorld } from '../store.ts';
+import { useStore, useWorld, visibleProjects } from '../store.ts';
 import { PM_COLOR, WORKER_COLORS } from '../theme.ts';
 import { PmAvatar, WorkerAvatar } from './Avatars.tsx';
 import { Edges } from './Edges.tsx';
@@ -18,25 +18,27 @@ const VIEW_DIR = new THREE.Vector3(0, 0.78, 0.62).normalize();
 
 /** 讓鏡頭剛好框住指定範圍（含後上方的 PM 和前緣停靠的 worker），避開頂欄和底欄。
  *  切換項目或版面變化時平滑飛過去，之後交還給使用者拖拽。 */
-function CameraRig({ bounds }: { bounds: Bounds }) {
+function CameraRig({ bounds, dockMinX, dockMaxX }: { bounds: Bounds; dockMinX: number; dockMaxX: number }) {
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const size = useThree((s) => s.size);
   const controls = useThree((s) => s.controls) as OrbitControlsImpl | null;
   const goal = useRef<{ pos: THREE.Vector3; target: THREE.Vector3; t: number } | null>(null);
   const first = useRef(true);
-  const key = `${bounds.minX.toFixed(1)},${bounds.maxX.toFixed(1)},${bounds.minZ.toFixed(1)},${bounds.maxZ.toFixed(1)},${Math.round(size.width / 20)},${Math.round(size.height / 20)}`;
+  const minX = Math.min(bounds.minX, dockMinX);
+  const maxX = Math.max(bounds.maxX, dockMaxX);
+  const key = `${minX.toFixed(1)},${maxX.toFixed(1)},${bounds.minZ.toFixed(1)},${bounds.maxZ.toFixed(1)},${Math.round(size.width / 20)},${Math.round(size.height / 20)}`;
 
   useEffect(() => {
     const pm = pmPosition(bounds);
-    const front = dockZ(bounds) + 0.6;
+    const front = dockZ(bounds) + 1.0;
     const points = [
-      new THREE.Vector3(bounds.minX, 0, bounds.minZ),
-      new THREE.Vector3(bounds.maxX, 0, bounds.minZ),
-      new THREE.Vector3(bounds.minX - 0.6, 0, front),
-      new THREE.Vector3(bounds.maxX + 0.6, 0, front),
+      new THREE.Vector3(minX, 0, bounds.minZ),
+      new THREE.Vector3(maxX, 0, bounds.minZ),
+      new THREE.Vector3(minX - 0.8, 0, front),
+      new THREE.Vector3(maxX + 0.8, 0, front),
       new THREE.Vector3(pm[0], pm[1] + 2.2, pm[2]),
     ];
-    const target = new THREE.Vector3((bounds.minX + bounds.maxX) / 2, 0.4, (bounds.minZ + front) / 2);
+    const target = new THREE.Vector3((minX + maxX) / 2, 0.4, (bounds.minZ + front) / 2);
     // 以 NDC 計的留白：頂欄、底欄、左右
     const narrow = size.width < 760;
     const top = (2 * (narrow ? 104 : 66)) / size.height;
@@ -117,20 +119,20 @@ function LanePlate({ lane, dim, running }: { lane: Lane; dim: boolean; running: 
       </mesh>
       <Line points={outline} color={delivered ? PM_COLOR : tint} lineWidth={1.2} transparent opacity={dim ? 0.15 : 0.5} />
       <Label
-        position={[maxX - 2.6, 0.4, minZ - 0.5]}
+        position={[(minX + maxX) / 2, 0.42, minZ - 0.55]}
         dot={tint}
         border={delivered ? 'rgba(255,217,138,0.6)' : undefined}
         opacity={dim ? 0.4 : 1}
         lines={[
-          { text: lane.project.title, size: 16, weight: 700 },
+          { text: lane.project.title, size: 15, weight: 700 },
           {
             // 優先級和並行配額：這個項目排第幾、現在佔了幾個 worker、最多能佔幾個
             text: delivered
               ? 'PM 已交付'
-              : `${lane.project.key} · 優先 ${PRIORITY_LABEL[lane.project.priority] ?? lane.project.priority} · ${
+              : `${lane.project.key} · 优先 ${PRIORITY_LABEL[lane.project.priority] ?? lane.project.priority} · ${
                   lane.project.max_parallel === 0
-                    ? '已暫停'
-                    : `並行 ${running}${lane.project.max_parallel === null ? '' : `/${lane.project.max_parallel}`}`
+                    ? '已暂停'
+                    : `并行 ${running}${lane.project.max_parallel === null ? '' : `/${lane.project.max_parallel}`}`
                 }`,
             size: 12,
             color: delivered
@@ -149,15 +151,17 @@ function World() {
   const world = useWorld();
   const selected = useStore((s) => s.selected);
   const focus = useStore((s) => s.focus);
+  const hideDelivered = useStore((s) => s.hideDelivered);
+  const stateFilter = useStore((s) => s.stateFilter);
   const set = useStore((s) => s.set);
 
-  const projects = sortedProjects(world);
+  const projects = visibleProjects(world, hideDelivered, focus);
+  const visibleProjectIds = new Set(projects.map((p) => p.id));
+  const visibleTasks = Object.values(world.tasks).filter((t) => visibleProjectIds.has(t.project_id));
   // 版面只跟圖的結構有關，狀態變化不需要重算
-  const structure = Object.values(world.tasks)
-    .map((t) => `${t.id}:${t.deps.join(',')}`)
-    .join('|');
+  const structure = visibleTasks.map((t) => `${t.id}:${t.deps.join(',')}`).join('|');
   const layout = useMemo(
-    () => computeLayout(projects, Object.values(world.tasks)),
+    () => computeLayout(projects, visibleTasks),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [structure, projects.map((p) => p.id).join(',')],
   );
@@ -169,26 +173,28 @@ function World() {
   const workers = Object.values(world.workers).sort((a, b) => a.registered_at - b.registered_at || a.id.localeCompare(b.id));
   const dz = dockZ(bounds);
   const dockCx = (bounds.minX + bounds.maxX) / 2;
-  const span = Math.min(4.2, (bounds.maxX - bounds.minX) / Math.max(1, workers.length));
+  // 保证 Worker 间距至少 4.2 个世界单位，避免底部名称标签重叠
+  const span = Math.max(4.2, Math.min(5.2, (bounds.maxX - bounds.minX) / Math.max(1, workers.length)));
+  const dockHalfW = workers.length > 1 ? ((workers.length - 1) / 2) * span + 1.8 : 2.0;
 
   const pmPos = pmPosition(bounds);
-  const reviewing = Object.values(world.tasks)
+  const reviewing = visibleTasks
     .filter((t) => t.state === 'in_review' && layout.pos[t.id])
     .map((task) => ({ task, pos: layout.pos[task.id] }));
 
   return (
     <>
-      <CameraRig bounds={bounds} />
+      <CameraRig bounds={bounds} dockMinX={dockCx - dockHalfW} dockMaxX={dockCx + dockHalfW} />
       {layout.lanes.map((lane) => (
         <LanePlate
           key={lane.project.id}
           lane={lane}
           dim={focus !== 'all' && focus !== lane.project.id}
-          running={Object.values(world.tasks).filter((t) => t.project_id === lane.project.id && t.state === 'claimed').length}
+          running={visibleTasks.filter((t) => t.project_id === lane.project.id && t.state === 'claimed').length}
         />
       ))}
-      <Edges tasks={world.tasks} pos={layout.pos} />
-      {Object.values(world.tasks).map(
+      <Edges tasks={Object.fromEntries(visibleTasks.map((t) => [t.id, t]))} pos={layout.pos} />
+      {visibleTasks.map(
         (t) =>
           layout.pos[t.id] && (
             <TaskNode
@@ -196,6 +202,7 @@ function World() {
               task={t}
               position={layout.pos[t.id]}
               selected={selected === t.id}
+              dimmed={stateFilter !== null && t.state !== stateFilter}
               onSelect={(id) => set({ selected: id })}
             />
           ),

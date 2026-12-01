@@ -156,16 +156,20 @@ function buildServer(engine: Engine, api: Scoped) {
     'submit_result',
     {
       description:
-        '提交交付物，任務進入 in_review 等待 PM review。研發類任務請把改動推到分支並開 PR，pr_url 填 PR 鏈接；非代碼任務只填 summary。',
+        '提交交付物，任務進入 in_review 等待 PM 或人類 review。優先填結構化欄位（tldr 一句話人話結論、manual_checks 需人工確認事項、highlights 3~5 條核心成果、details 技術自檢明細），讓審批人一眼做決定；研發類任務請開 PR 並填 pr_url。',
       inputSchema: {
         worker_id: z.string(),
         task_id: z.string(),
-        summary: z.string().describe('做了什麼、如何對照驗收標準自查'),
+        tldr: z.string().optional().describe('一句話人話結論：做了什麼、系統目前狀態、點批准意味著什麼'),
+        manual_checks: z.array(z.string()).optional().describe('需要審批人親自手動確認的事項或未覆蓋風險（沒有就省略）'),
+        highlights: z.array(z.string()).optional().describe('3～5 條核心成果／主要改動（白話短句）'),
+        details: z.string().optional().describe('完整技術自檢明細、雜湊、遷移號、測試輸出等備查證據（前端預設折疊）'),
+        summary: z.string().optional().describe('完整 Markdown 說明（已填 tldr 時可省略，系統會自動拼出完整 summary）'),
         pr_url: z.string().optional().describe('PR 鏈接（研發類任務）'),
       },
     },
-    guard(({ worker_id, task_id, summary, pr_url }) =>
-      brief(api.submitResult(worker_id, task_id, { summary, pr_url })),
+    guard(({ worker_id, task_id, tldr, manual_checks, highlights, details, summary, pr_url }) =>
+      brief(api.submitResult(worker_id, task_id, { tldr, manual_checks, highlights, details, summary, pr_url })),
     ),
   );
 

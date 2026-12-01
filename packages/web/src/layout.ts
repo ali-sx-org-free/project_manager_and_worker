@@ -21,10 +21,10 @@ export interface Layout {
   bounds: Bounds;
 }
 
-const NODE_W = 2.6; // 沿依賴方向（世界 x）
-const NODE_H = 1.5; // 同一層內（世界 z）
-const LANE_PAD = 1.3;
-const LANE_GAP = 1.9;
+const NODE_W = 3.1; // 沿依賴方向（世界 x），留足兩行標題寬度
+const NODE_H = 1.7; // 同一層內（世界 z）
+const LANE_PAD = 1.4;
+const LANE_GAP = 2.1;
 /** dagre 內部按像素取整，直接用小數的世界單位會算歪，所以放大 100 倍計算再縮回來 */
 const K = 100;
 
@@ -39,7 +39,7 @@ export function computeLayout(projects: Project[], tasks: Task[]): Layout {
     const mine = tasks.filter((t) => t.project_id === project.id);
     if (!mine.length) continue;
     const g = new dagre.graphlib.Graph();
-    g.setGraph({ rankdir: 'LR', ranksep: 2.0 * K, nodesep: 1.1 * K, marginx: 0, marginy: 0 });
+    g.setGraph({ rankdir: 'LR', ranksep: 2.3 * K, nodesep: 1.25 * K, marginx: 0, marginy: 0 });
     g.setDefaultEdgeLabel(() => ({}));
     for (const t of mine) g.setNode(t.id, { width: NODE_W * K, height: NODE_H * K });
     for (const t of mine) for (const d of t.deps) g.setEdge(d, t.id);
