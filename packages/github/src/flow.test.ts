@@ -588,3 +588,124 @@ test('結構化交付：tldr / manual_checks / highlights / details 經 hub 留�
   assert.match(submitComment, /- \[ \] 重跑既有場景/);
   assert.match(submitComment, /<details>\n<summary>技術自檢明細<\/summary>/);
 });
+
+test('交付很長也寫得進 GitHub：明細只存一份、超長截斷並提示；worker 另寫的說明不會丟', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'api', title: '留言 API', caps: ['code'] }] }));
+  const alice = worker('alice', 'long-worker', ['code']);
+  await alice.join();
+  await alice.claim();
+  // 像測試輸出那樣的明細：很長，還有大量引號和換行（寫進 JSON 會變得更長）
+  const details = Array.from({ length: 3000 }, (_, i) => `"case ${i}": ok`).join('\n');
+  const r = await alice.submit({
+    tldr: '留言 API 完成，測試全過',
+    highlights: ['新增建立與列表接口'],
+    manual_checks: ['確認錯誤訊息的文案'],
+    summary: '另外：分頁大小先寫死 20，要不要可設定請 PM 決定',
+    details,
+    open_pr: false,
+  });
+  assert.deepEqual(r.truncated, ['details']);
+
+  const comment = [...gh.repo(hubName).comments.values()].filter((c) => c.issue === tasks[0].number).at(-1)!.body;
+  assert.ok(comment.length <= 65536, `留言 ${comment.length} 字`);
+  // 給人看的部分：worker 自己寫的說明在「補充說明」
+  assert.match(comment, /### 補充說明\n\n另外：分頁大小先寫死 20/);
+
+  const shown = await pm.showTask(tasks[0].number);
+  const result = shown.result!;
+  assert.equal(result.summary, '另外：分頁大小先寫死 20，要不要可設定請 PM 決定');
+  assert.ok(result.details!.length <= 20000);
+  assert.match(result.details!, /已截斷/);
+  assert.deepEqual(result.manual_checks, ['確認錯誤訊息的文案']);
+});
+
+test('只填結構化欄位：meta 的 summary 是不含明細的精簡版；退回後接手的人看得到上次交付的要點', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'api', title: '留言 API', caps: ['code'] }] }));
+  const alice = worker('alice', 'struct-worker', ['code']);
+  await alice.join();
+  await alice.claim();
+  await alice.submit({ tldr: '接口完成', highlights: ['建立接口', '列表接口'], manual_checks: ['看一下文案'], details: 'npm test: 12 passed', open_pr: false });
+
+  const comment = [...gh.repo(hubName).comments.values()].filter((c) => c.issue === tasks[0].number).at(-1)!.body;
+  const meta = JSON.parse(comment.match(/^<!-- apm (.*?) -->/)![1]) as { summary: string; details: string };
+  assert.doesNotMatch(meta.summary, /npm test/); // 明細不重複存進 summary
+  assert.match(meta.summary, /### 結論\n\n接口完成/); // 舊版 apm 只讀 summary，也看得到結論和要點
+  assert.equal(meta.details, 'npm test: 12 passed');
+  // 給人看的正文：明細只出現一次，也沒有「補充說明」（沒有另外寫）
+  assert.equal(comment.split('npm test: 12 passed').length - 1, 2); // meta 一次 + 正文一次
+  assert.doesNotMatch(comment, /補充說明/);
+
+  await pm.review(tasks[0].number, 'reject', '錯誤訊息要改成中文');
+  const again = (await alice.claim())!;
+  assert.equal(again.task.number, tasks[0].number);
+  assert.ok(again.resume);
+  assert.match(again.resume!.summary, /交付：接口完成/);
+  assert.match(again.resume!.summary, /- 建立接口\n- 列表接口/);
+  assert.match(again.resume!.summary, /需要人工確認：看一下文案/);
+});
+
+test('apm review --checked：人工確認的勾選記進 review 記錄，格式跟網頁一樣；沒確認的會列出來', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'a', title: 'A', caps: ['code'] }, { key: 'b', title: 'B', caps: ['code'] }] }));
+  const alice = worker('alice', 'checks-worker', ['code']);
+  await alice.join();
+  await alice.claim(tasks[0].number);
+  await alice.submit({ tldr: '完成', manual_checks: ['看文案', '試手機版'], open_pr: false });
+
+  await assert.rejects(pm.review(tasks[0].number, 'approve', '', { checked: [5] }), /編號 6 不存在/);
+  // 退回仍然要寫原因，勾選結果不能代替
+  await assert.rejects(pm.review(tasks[0].number, 'reject', '', { checked: [0] }), /退回要寫意見/);
+
+  const r = await pm.review(tasks[0].number, 'approve', '可以', { checked: [0] });
+  assert.deepEqual(r.unconfirmed, ['試手機版']);
+  const shown = await pm.showTask(tasks[0].number);
+  assert.equal(shown.reviews.at(-1)!.comment, '可以\n\n人工確認 1/2：\n- [x] 看文案\n- [ ] 試手機版');
+  const comment = [...gh.repo(hubName).comments.values()].filter((c) => c.issue === tasks[0].number).at(-1)!.body;
+  assert.match(comment, /- \[x\] 看文案/);
+
+  // 沒有人工確認項的交付，給 --checked 會提醒
+  await alice.claim(tasks[1].number);
+  await alice.submit({ tldr: '完成', open_pr: false });
+  await assert.rejects(pm.review(tasks[1].number, 'approve', '', { checked: 'all' }), /沒有「需要你手動確認」/);
+  const plain = await pm.review(tasks[1].number, 'approve', '', { checked: [] });
+  assert.equal(plain.unconfirmed, undefined);
+});
+
+test('PR 狀態：改動統計、CI 檢查、能不能合併；待 review 時 task show 會一起帶上', async () => {
+  const { gh, hubName, pm, worker } = world();
+  await pm.init();
+  const { tasks } = await pm.createProject(plan({ tasks: [{ key: 'api', title: '留言 API', caps: ['code'] }] }));
+  const alice = worker('alice', 'pr-worker', ['code']);
+  await alice.join();
+  await alice.claim();
+  const url = gh.openPr(hubName, `project/guestbook/api-${tasks[0].number}`, '[guestbook] 留言 API', 'alice');
+  const n = Number(url.split('/').pop());
+  gh.setPrStatus(hubName, n, {
+    stats: { additions: 120, deletions: 30, changed_files: 5 },
+    checks: [
+      { name: 'test', status: 'completed', conclusion: 'success' },
+      { name: 'lint', status: 'completed', conclusion: 'failure' },
+      { name: 'e2e', status: 'in_progress', conclusion: null },
+    ],
+    mergeable: false,
+  });
+  await alice.submit({ tldr: '完成', pr_url: url });
+
+  const st = await pm.prStatus(url);
+  assert.equal(st.state, 'open');
+  assert.equal(st.changed_files, 5);
+  assert.equal(st.additions, 120);
+  assert.deepEqual(st.checks, { total: 3, passed: 1, failed: 1, pending: 1, failing: ['lint'] });
+  assert.equal(st.mergeable, false);
+
+  const shown = await pm.showTask(tasks[0].number, { pr: true });
+  assert.ok(shown.pr && !('error' in shown.pr));
+  assert.equal(shown.pr.checks.failed, 1);
+  // 不要求就不查 PR（省 API 額度）
+  assert.equal((await pm.showTask(tasks[0].number)).pr, undefined);
+});

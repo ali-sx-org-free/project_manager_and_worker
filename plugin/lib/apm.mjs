@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// apm 0.2.2 · agent-pm 命令行（由 scripts/build-apm.mjs 從 packages/github 打包，不要手改）
+// apm 0.2.3 · agent-pm 命令行（由 scripts/build-apm.mjs 從 packages/github 打包，不要手改）
 
 // packages/github/src/cli.ts
 import { spawnSync } from "node:child_process";
@@ -28,49 +28,104 @@ var cleanList = (v) => {
   const items = v.map((x) => typeof x === "string" ? x.replace(/\r\n/g, "\n").trim() : "").filter(Boolean);
   return items.length ? items : void 0;
 };
-function formatResultMarkdown(r) {
+var RESULT_LIMITS = {
+  tldr: 600,
+  /** manual_checks / highlights 每一條 */
+  item: 600,
+  /** manual_checks / highlights 各自最多幾條 */
+  items: 20,
+  summary: 8e3,
+  details: 2e4
+};
+var clip = (s, max) => {
+  if (s.length <= max) return s;
+  const note = `
+
+\u2026\uFF08\u5DF2\u622A\u65B7\uFF0C\u539F\u6587 ${s.length} \u5B57\uFF09`;
+  return s.slice(0, Math.max(0, max - note.length)).trimEnd() + note;
+};
+var clipLine = (s, max) => s.length <= max ? s : `${s.slice(0, max - 1)}\u2026`;
+function clipResultInput(input) {
+  const truncated = [];
+  const text = (key, max, line = false) => {
+    const v = cleanStr(input[key]);
+    if (v === void 0) return void 0;
+    if (v.length > max) truncated.push(key);
+    return line ? clipLine(v, max) : clip(v, max);
+  };
+  const items = (key) => {
+    const v = cleanList(input[key]);
+    if (!v) return void 0;
+    if (v.length > RESULT_LIMITS.items || v.some((x) => x.length > RESULT_LIMITS.item)) truncated.push(key);
+    return v.slice(0, RESULT_LIMITS.items).map((x) => clipLine(x, RESULT_LIMITS.item));
+  };
+  return {
+    input: {
+      summary: text("summary", RESULT_LIMITS.summary),
+      tldr: text("tldr", RESULT_LIMITS.tldr, true),
+      manual_checks: items("manual_checks"),
+      highlights: items("highlights"),
+      details: text("details", RESULT_LIMITS.details),
+      pr_url: cleanStr(input.pr_url)
+    },
+    truncated
+  };
+}
+function renderSections(r, withDetails = true) {
   const tldr = cleanStr(r.tldr);
   const manualChecks = cleanList(r.manual_checks);
   const highlights = cleanList(r.highlights);
-  const details = cleanStr(r.details);
-  const summary = cleanStr(r.summary);
-  const hasStructured = !!(tldr || manualChecks?.length || highlights?.length || details);
-  if (!hasStructured) return summary ?? "";
+  const details = withDetails ? cleanStr(r.details) : void 0;
   const parts = [];
   if (tldr) parts.push(`### \u7D50\u8AD6
 
 ${tldr}`);
-  if (manualChecks?.length) {
-    parts.push(`### \u26A0\uFE0F \u9700\u8981\u4F60\u78BA\u8A8D
+  if (manualChecks?.length) parts.push(`### \u26A0\uFE0F \u9700\u8981\u4F60\u78BA\u8A8D
 
 ${manualChecks.map((x) => `- [ ] ${x}`).join("\n")}`);
-  }
-  if (highlights?.length) {
-    parts.push(`### \u4E3B\u8981\u6210\u679C
+  if (highlights?.length) parts.push(`### \u4E3B\u8981\u6210\u679C
 
 ${highlights.map((x) => `- ${x}`).join("\n")}`);
-  }
-  if (summary && summary !== tldr && !details) {
-    parts.push(summary);
-  }
-  if (details) {
-    parts.push(`<details>
+  if (details) parts.push(`<details>
 <summary>\u6280\u8853\u81EA\u6AA2\u660E\u7D30</summary>
 
 ${details}
 </details>`);
-  }
   return parts.join("\n\n");
 }
-function normalizeResultInput(input) {
-  const tldr = cleanStr(input.tldr);
-  const manual_checks = cleanList(input.manual_checks);
-  const highlights = cleanList(input.highlights);
-  const details = cleanStr(input.details);
-  const pr_url = cleanStr(input.pr_url);
+var hasSections = (r) => !!(cleanStr(r.tldr) || cleanList(r.manual_checks)?.length || cleanList(r.highlights)?.length || cleanStr(r.details));
+function freeSummary(r) {
+  const s = cleanStr(r.summary);
+  if (!s || !hasSections(r)) return s;
+  if (s === cleanStr(r.tldr) || s === renderSections(r) || s === renderSections(r, false)) return void 0;
+  return s;
+}
+function formatResultMarkdown(r) {
+  if (!hasSections(r)) return cleanStr(r.summary) ?? "";
+  const free = freeSummary(r);
+  const head = renderSections(r, false);
+  const details = cleanStr(r.details);
+  return [
+    head,
+    free ? `### \u88DC\u5145\u8AAA\u660E
+
+${free}` : "",
+    details ? `<details>
+<summary>\u6280\u8853\u81EA\u6AA2\u660E\u7D30</summary>
+
+${details}
+</details>` : ""
+  ].filter(Boolean).join("\n\n");
+}
+function compactResultSummary(r) {
+  return freeSummary(r) ?? (renderSections(r, false) || cleanStr(r.details) || "");
+}
+function normalizeResultInput(raw) {
+  const input = clipResultInput(raw ?? {}).input;
+  const { tldr, manual_checks, highlights, details, pr_url } = input;
   const rawSummary = cleanStr(input.summary);
-  const hasStructured = !!(tldr || manual_checks?.length || highlights?.length || details);
-  const summary = rawSummary ?? (hasStructured ? formatResultMarkdown({ tldr, manual_checks, highlights, details }) : "");
+  const hasStructured = hasSections(input);
+  const summary = rawSummary ?? (hasStructured ? renderSections({ tldr, manual_checks, highlights, details }) : "");
   return {
     summary,
     ...tldr ? { tldr } : {},
@@ -84,10 +139,147 @@ function hasResultContent(input) {
   const n = normalizeResultInput(input);
   return Boolean(n.summary || n.tldr || n.manual_checks?.length || n.highlights?.length || n.details);
 }
+function deliveryWorklogSummary(result) {
+  if (!hasSections(result)) return `\u4EA4\u4ED8\uFF1A${clip(cleanStr(result.summary) ?? "", 4e3)}`;
+  const lines = [`\u4EA4\u4ED8\uFF1A${briefResultSummary(result, 300)}`];
+  for (const h of cleanList(result.highlights) ?? []) lines.push(`- ${clipLine(h, 200)}`);
+  const checks2 = cleanList(result.manual_checks) ?? [];
+  if (checks2.length) lines.push("", `\u9700\u8981\u4EBA\u5DE5\u78BA\u8A8D\uFF1A${checks2.map((x) => clipLine(x, 120)).join("\uFF1B")}`);
+  const free = freeSummary(result);
+  if (free) lines.push("", clip(free, 1500));
+  return lines.join("\n");
+}
+function reviewCommentWithChecks(comment, manualChecks, checked, decision) {
+  const ticked = manualChecks.filter((_, i) => checked(i)).length;
+  if (!manualChecks.length || decision === "reject" && !ticked) return comment.trim();
+  const list2 = manualChecks.map((x, i) => `- [${checked(i) ? "x" : " "}] ${x}`).join("\n");
+  return [comment.trim(), `\u4EBA\u5DE5\u78BA\u8A8D ${ticked}/${manualChecks.length}\uFF1A
+${list2}`].filter(Boolean).join("\n\n");
+}
 function briefResultSummary(result, maxLen = 140) {
   const base = cleanStr(result.tldr) ?? result.highlights?.find((x) => x.trim())?.trim() ?? cleanStr(result.summary)?.split("\n").find((l) => l.trim() && !l.trim().startsWith("#") && !l.trim().startsWith("<details"))?.trim() ?? cleanStr(result.summary) ?? "";
   const flat = base.replace(/^[-*•]\s*(\[[ xX]\]\s*)?/, "").replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
   return flat.length > maxLen ? `${flat.slice(0, maxLen - 1)}\u2026` : flat;
+}
+var NONE_RE = /^(無|无|沒有|没有|none|n\/a|-|—|無需人工確認|无需人工确认)$/i;
+function parseBulletItems(block) {
+  const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+  const items = [];
+  for (const l of lines) {
+    const cleaned = l.replace(/^(?:[-*•]|\d+[.)、])\s*(?:\[[ xX]\]\s*)?/, "").trim();
+    if (!cleaned || NONE_RE.test(cleaned)) continue;
+    items.push(cleaned);
+  }
+  return items;
+}
+function formatLegacyWall(text) {
+  if (text.includes("\n") || text.length < 120) return null;
+  const formatted = text.replace(/([。；;！!？?])\s*(\d+[.)、]\s+)/g, "$1\n\n$2").replace(/([。！？])[ \t\u3000]+(?=\S)/g, "$1\n\n");
+  return formatted !== text ? formatted : null;
+}
+function extractStructuredResult(result) {
+  const tldr = cleanStr(result.tldr);
+  const manualChecks = cleanList(result.manual_checks) ?? [];
+  const highlights = cleanList(result.highlights) ?? [];
+  const details = cleanStr(result.details);
+  const summary = cleanStr(result.summary) ?? "";
+  if (tldr || manualChecks.length || highlights.length || details) {
+    const body = freeSummary(result);
+    return {
+      structured: true,
+      tldr,
+      manualChecks,
+      highlights,
+      details,
+      ...body ? { body } : {}
+    };
+  }
+  if (!summary) return { structured: false, manualChecks: [], highlights: [] };
+  let work = summary;
+  const detailBlocks = [];
+  work = work.replace(/<details>\s*(?:<summary>[\s\S]*?<\/summary>)?\s*([\s\S]*?)<\/details>/gi, (_m, inner) => {
+    const cleaned = inner.trim();
+    if (cleaned) detailBlocks.push(cleaned);
+    return "";
+  }).trim();
+  const classifyHeading = (raw) => {
+    const h = raw.replace(/^[#*\s⚠️⚠✅✓]+|[：:*\s]+$/g, "").trim();
+    if (/^(補充說明|补充说明|說明|说明|備註|备注|notes?)$/i.test(h)) return "other";
+    if (/^(結論|结论|總結|总结|tl;?dr|一句話結論|一句话结论)$/i.test(h)) return "tldr";
+    if (/^(需要你確認|需要你确认|需要確認|需要确认|需要人工確認|需要人工确认|人工驗收|人工验收|注意事項|注意事项|風險提示|风险提示|manual[\s_-]?checks?)$/i.test(h))
+      return "manual";
+    if (/^(主要成果|主要改動|主要改动|核心改動|核心改动|核心成果|完成項|完成项|做了什麼|做了什么|highlights?)$/i.test(h)) return "highlights";
+    if (/^(技術自檢明細|技术自检明细|技術明細|技术明细|技術細節|技术细节|驗收明細|验收明细|詳細記錄|详细记录|details?)$/i.test(h)) return "details";
+    return null;
+  };
+  let parsedTldr;
+  const parsedManual = [];
+  const parsedHighlights = [];
+  const parsedDetails = [...detailBlocks];
+  const leftovers = [];
+  let current = "other";
+  const buf = { tldr: [], manual: [], highlights: [], details: [], other: [] };
+  const lines = work.split("\n");
+  let matchedSections = detailBlocks.length > 0;
+  for (const line of lines) {
+    const headingMatch = line.match(/^\s*#{1,4}\s+(.+?)\s*$/);
+    if (headingMatch) {
+      const kind = classifyHeading(headingMatch[1]);
+      if (kind) {
+        current = kind;
+        matchedSections = true;
+        continue;
+      }
+      current = "other";
+    }
+    const boldLabelMatch = line.match(/^\s*\*\*(.+?)\*\*\s*[：:]\s*(.*)$/);
+    if (boldLabelMatch) {
+      const kind = classifyHeading(boldLabelMatch[1]);
+      if (kind) {
+        current = kind;
+        matchedSections = true;
+        if (boldLabelMatch[2].trim()) buf[current].push(boldLabelMatch[2].trim());
+        continue;
+      }
+    }
+    buf[current].push(line);
+  }
+  if (matchedSections) {
+    const tldrText = buf.tldr.join("\n").trim();
+    if (tldrText) parsedTldr = tldrText;
+    const manualText = buf.manual.join("\n").trim();
+    if (manualText) parsedManual.push(...parseBulletItems(manualText));
+    const hiText = buf.highlights.join("\n").trim();
+    if (hiText) parsedHighlights.push(...parseBulletItems(hiText));
+    const detText = buf.details.join("\n").trim();
+    if (detText) parsedDetails.unshift(detText);
+    const otherText = buf.other.join("\n").trim();
+    if (otherText) leftovers.push(otherText);
+    return {
+      structured: Boolean(parsedTldr || parsedManual.length || parsedHighlights.length || parsedDetails.length),
+      tldr: parsedTldr,
+      manualChecks: parsedManual,
+      highlights: parsedHighlights,
+      details: parsedDetails.length ? parsedDetails.join("\n\n") : void 0,
+      body: leftovers.length ? leftovers.join("\n\n") : void 0
+    };
+  }
+  const wallFormatted = formatLegacyWall(summary);
+  if (wallFormatted) {
+    return {
+      structured: false,
+      manualChecks: [],
+      highlights: [],
+      body: wallFormatted,
+      raw: summary
+    };
+  }
+  return {
+    structured: false,
+    manualChecks: [],
+    highlights: [],
+    body: summary
+  };
 }
 
 // packages/core/src/engine.ts
@@ -1098,8 +1290,7 @@ function replay(entries) {
           pr_url: m.pr_url
         });
         r.result = { ...norm, submitted_by: m.worker, submitted_at: e.at };
-        const brief = briefResultSummary(r.result, 240) || norm.summary;
-        log({ kind: "checkpoint", worker_id: m.worker, attempt: m.attempt, at: e.at, summary: `\u4EA4\u4ED8\uFF1A${brief}`, progress: 100 });
+        log({ kind: "checkpoint", worker_id: m.worker, attempt: m.attempt, at: e.at, summary: deliveryWorklogSummary(r.result), progress: 100 });
         break;
       }
       case "blocked": {
@@ -1445,6 +1636,33 @@ function renderAttempt(m, title) {
   lines.push("", "_\u9019\u689D\u7559\u8A00\u6703\u96A8\u8457\u6AA2\u67E5\u9EDE\u66F4\u65B0\uFF08\u7DE8\u8F2F\u7559\u8A00\u4E0D\u767C\u901A\u77E5\uFF09\u3002_");
   return lines.join("\n");
 }
+var BODY_LIMIT = 6e4;
+var DETAILS_MOVED = "_\u6280\u8853\u81EA\u6AA2\u660E\u7D30\u592A\u9577\uFF0C\u9019\u88E1\u4E0D\u5C55\u958B\uFF1B\u7528 `apm task show` \u6216\u7BA1\u7406\u7AEF\u67E5\u770B\u3002_";
+function fitText(norm, limit) {
+  const full = formatResultMarkdown(norm);
+  if (full.length <= limit || !norm.details) return full.slice(0, limit);
+  return `${formatResultMarkdown({ ...norm, details: void 0 })}
+
+${DETAILS_MOVED}`.slice(0, limit);
+}
+function fitComment(meta, head, norm) {
+  const text = (budget) => `${head}
+
+${fitText(norm, budget)}`;
+  const size = (m, t) => writeComment(m, t).length;
+  let body = text(BODY_LIMIT);
+  if (size(meta, body) <= BODY_LIMIT) return body;
+  body = text(Math.max(0, BODY_LIMIT - writeComment(meta, head).length - 2));
+  for (let i = 0; i < 8 && size(meta, body) > BODY_LIMIT; i++) {
+    if (meta.details && meta.details.length > 200) meta.details = `${meta.details.slice(0, Math.floor(meta.details.length / 2))}
+
+\u2026\uFF08\u5DF2\u622A\u65B7\uFF09`;
+    else if (meta.summary.length > 200) meta.summary = `${meta.summary.slice(0, Math.floor(meta.summary.length / 2))}\u2026`;
+    else break;
+    body = text(Math.max(0, BODY_LIMIT - writeComment(meta, head).length - 2));
+  }
+  return body;
+}
 var REASON_TEXT = {
   interrupted: "\u88AB\u4EBA\u5DE5\u6253\u65B7",
   usage_limit: "\u7528\u91CF\u984D\u5EA6\u7528\u5B8C",
@@ -1775,18 +1993,19 @@ Task: ${taskRef}`
     await this.updateRoster({ current_task: null }).catch(() => void 0);
   }
   async submit(r) {
-    const norm = normalizeResultInput(r);
+    const { input, truncated } = clipResultInput(r);
+    const norm = normalizeResultInput(input);
     if (!hasResultContent(norm)) {
       throw new Error("\u4EA4\u4ED8\u9700\u8981\u8AAA\u660E\u5167\u5BB9\uFF1A\u8ACB\u586B --tldr / --highlight / --summary\uFF08\u6216 -f delivery.json / --summary-file\uFF09");
     }
-    const rendered = formatResultMarkdown(norm);
     const s = this.requireHeld();
     await this.writeLock(s, "submitted");
     let pr = norm.pr_url || await this.findPr(s);
     let created = false;
     let prError;
     if (!pr && r.open_pr !== false) {
-      const o = await this.openPr(s, rendered);
+      const footer = s.pr_footer ?? `Task: ${this.hub.name}#${s.task}`;
+      const o = await this.openPr(s, fitText(norm, BODY_LIMIT - footer.length - 2));
       pr = o.url;
       created = !!o.url;
       prError = o.error;
@@ -1795,7 +2014,7 @@ Task: ${taskRef}`
       kind: "submitted",
       attempt: s.attempt,
       worker: this.me.id,
-      summary: norm.summary,
+      summary: compactResultSummary(norm),
       ...norm.tldr ? { tldr: norm.tldr } : {},
       ...norm.manual_checks?.length ? { manual_checks: norm.manual_checks } : {},
       ...norm.highlights?.length ? { highlights: norm.highlights } : {},
@@ -1803,19 +2022,21 @@ Task: ${taskRef}`
       pr_url: pr ?? void 0,
       at: this.hub.now()
     };
-    await this.hub.comment(
-      s.task,
-      meta,
-      `**\u5DF2\u4EA4\u4ED8\uFF0C\u7B49\u5F85 review** \xB7 ${this.me.id}\uFF08\u7B2C ${s.attempt} \u6B21\u9818\u53D6\uFF09${pr ? `
+    const head = `**\u5DF2\u4EA4\u4ED8\uFF0C\u7B49\u5F85 review** \xB7 ${this.me.id}\uFF08\u7B2C ${s.attempt} \u6B21\u9818\u53D6\uFF09${pr ? `
 
-PR\uFF1A${pr}` : ""}
-
-${rendered}`
-    );
+PR\uFF1A${pr}` : ""}`;
+    await this.hub.comment(s.task, meta, fitComment(meta, head, norm));
     const t = await this.hub.task(s.task);
     await this.hub.setStatus(t, "in_review");
     await this.finish(s);
-    return { task: s.task, pr_url: pr, pr_created: created, ...prError ? { pr_error: prError } : {}, url: t.url };
+    return {
+      task: s.task,
+      pr_url: pr,
+      pr_created: created,
+      ...prError ? { pr_error: prError } : {},
+      url: t.url,
+      ...truncated.length ? { truncated } : {}
+    };
   }
   async openPr(s, summary) {
     try {
@@ -2317,7 +2538,42 @@ ${note}` : ""}`
       workers: snap.workers.map((w) => ({ id: w.id, owner: w.owner, status: w.status, current_task: w.current_task ? Number(w.current_task) : null, labels: w.labels, last_seen: w.last_seen }))
     };
   }
-  async showTask(n) {
+  /** 交付的 PR 現在怎麼樣：改了多少、檢查過了沒、能不能合併。審的人不用點進 GitHub 就知道 */
+  async prStatus(url) {
+    const m = url.match(/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/);
+    if (!m) throw invalid(`\u4E0D\u662F GitHub PR \u7684\u7DB2\u5740\uFF1A${url}`);
+    const [, repo, num2] = m;
+    const pr = await this.hub.gh.get(`/repos/${repo}/pulls/${num2}`);
+    const checks2 = { total: 0, passed: 0, failed: 0, pending: 0, failing: [] };
+    const [runs, status] = await Promise.all([
+      this.hub.gh.get(`/repos/${repo}/commits/${pr.head.sha}/check-runs?per_page=100`).catch(() => ({ check_runs: [] })),
+      this.hub.gh.get(`/repos/${repo}/commits/${pr.head.sha}/status`).catch(() => ({ statuses: [] }))
+    ]);
+    const add = (name, result) => {
+      checks2.total++;
+      checks2[result]++;
+      if (result === "failed") checks2.failing.push(name);
+    };
+    for (const r of runs.check_runs ?? []) {
+      if (r.status !== "completed") add(r.name, "pending");
+      else add(r.name, ["success", "neutral", "skipped"].includes(r.conclusion ?? "") ? "passed" : "failed");
+    }
+    for (const st of status.statuses ?? []) add(st.context, st.state === "success" ? "passed" : st.state === "pending" ? "pending" : "failed");
+    return {
+      url,
+      number: pr.number,
+      title: pr.title,
+      state: pr.merged ? "merged" : pr.state === "closed" ? "closed" : "open",
+      draft: !!pr.draft,
+      changed_files: pr.changed_files ?? null,
+      additions: pr.additions ?? null,
+      deletions: pr.deletions ?? null,
+      mergeable: pr.mergeable,
+      mergeable_state: pr.mergeable_state ?? null,
+      checks: checks2
+    };
+  }
+  async showTask(n, opts = {}) {
     const t = await this.hub.task(n);
     const p = await this.hub.project(t.project);
     const [comments, lock, open] = await Promise.all([this.hub.comments(n), this.hub.locks.get(n), this.hub.tasks("open")]);
@@ -2337,7 +2593,9 @@ ${note}` : ""}`
       blocked_reason: view.blocked_reason,
       resume: resumeOf({ ...view, state: view.state === "claimed" ? "ready" : view.state }),
       lock: lock ? { ...stripSha(lock), alive: isAlive(lock, now) } : null,
-      worklog: view.worklog
+      worklog: view.worklog,
+      // 待 review 時順便看 PR（讀不到就記下原因，不影響其他內容）
+      ...opts.pr && view.state === "in_review" && view.result?.pr_url ? { pr: await this.prStatus(view.result.pr_url).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })) } : {}
     };
   }
   // ───────────── 重新拆解 ─────────────
@@ -2453,12 +2711,22 @@ ${note}` : ""}`);
   }
   async review(n, decision, comment = "", opts = {}) {
     const { t, p, view } = await this.viewOf(n);
+    const manualChecks = view.result ? extractStructuredResult(view.result).manualChecks : [];
+    if (opts.checked !== void 0) {
+      const bad = opts.checked === "all" ? [] : opts.checked.filter((i) => !Number.isInteger(i) || i < 0 || i >= manualChecks.length);
+      const asked = opts.checked === "all" || opts.checked.length > 0;
+      if (asked && !manualChecks.length) throw invalid(`\u4EFB\u52D9 #${n} \u7684\u4EA4\u4ED8\u6C92\u6709\u300C\u9700\u8981\u4F60\u624B\u52D5\u78BA\u8A8D\u300D\u7684\u9805\u76EE\uFF0C\u4E0D\u7528 --checked`);
+      if (bad.length) throw invalid(`--checked \u7684\u7DE8\u865F ${bad.map((i) => i + 1).join("\u3001")} \u4E0D\u5B58\u5728\uFF1A\u9019\u6B21\u4EA4\u4ED8\u6709 ${manualChecks.length} \u9805\uFF08\u5F9E 1 \u7B97\uFF09`);
+    }
+    const isChecked = (i) => opts.checked === "all" || (opts.checked ?? []).includes(i);
     const me = opts.reviewer ?? await this.mustManage(p, "review");
     if (view.state !== "in_review") throw conflict(`\u4EFB\u52D9 #${n} \u73FE\u5728\u662F ${view.state}\uFF0C\u53EA\u6709 in_review\uFF08\u5DF2\u4EA4\u4ED8\uFF09\u7684\u4EFB\u52D9\u80FD review`);
     if (decision === "reject" && !comment.trim()) throw invalid("\u9000\u56DE\u8981\u5BEB\u610F\u898B\uFF08--comment\uFF09\uFF1A\u54EA\u689D\u9A57\u6536\u6A19\u6E96\u6C92\u9054\u5230\u3001\u8981\u600E\u9EBC\u6539");
     if (decision === "approve" && t.human_review && !opts.human && !opts.viaGitHub) {
       throw forbidden(`\u4EFB\u52D9 #${n} \u5E36 review:human \u6A19\u7C64\uFF0C\u5FC5\u9808\u7531\u4EBA\u6279\u51C6\u3002PM agent \u8ACB\u628A\u610F\u898B\u6574\u7406\u7D66\u4EBA\u770B\uFF1B\u4EBA\u78BA\u8A8D\u904E\u4E86\u518D\u52A0 --human`);
     }
+    const unconfirmed = opts.checked !== void 0 && decision === "approve" ? manualChecks.filter((_, i) => !isChecked(i)) : [];
+    if (opts.checked !== void 0) comment = reviewCommentWithChecks(comment, manualChecks, isChecked, decision);
     const pr = view.result?.pr_url ?? null;
     let merged = false;
     if (decision === "approve" && pr && p.merge_on_approve && opts.merge !== false) {
@@ -2494,7 +2762,7 @@ ${comment.trim()}
       await this.deliver(p, me, "completed");
       delivered = true;
     }
-    return { task: n, decision, merged, pr_url: pr, unlocked, delivered };
+    return { task: n, decision, merged, pr_url: pr, unlocked, delivered, ...unconfirmed.length ? { unconfirmed } : {} };
   }
   /** 上游完成後，依賴都齊了的下游從 pending 改成 ready（狀態推導本來就會這樣算，這裡是讓標籤跟上） */
   async unlockDependents(done) {
@@ -2818,6 +3086,11 @@ var FakeGitHub = class {
     pr.state = "closed";
     pr.merged_by = user;
   }
+  /** 模擬 PR 的改動統計和 CI 檢查結果 */
+  setPrStatus(full, n, st) {
+    const pr = this.repo(full).pulls.get(n);
+    Object.assign(pr, st);
+  }
   pull(full, n) {
     return this.repo(full).pulls.get(n);
   }
@@ -2858,6 +3131,9 @@ var FakeGitHub = class {
   route(method, u, body, user, reply) {
     const p = u.pathname;
     const q = u.searchParams;
+    if ((method === "POST" || method === "PATCH") && typeof body.body === "string" && body.body.length > 65536) {
+      return reply(422, { message: "Validation Failed", errors: [{ resource: "IssueComment", code: "custom", field: "body", message: "body is too long (maximum is 65536 characters)" }] });
+    }
     if (p === "/user" && method === "GET") return reply(200, { login: user });
     if (p === "/rate_limit") return reply(200, { resources: { core: { limit: 5e3, remaining: 4999 } } });
     if ((p === "/user/repos" || /^\/orgs\/[^/]+\/repos$/.test(p)) && method === "POST") {
@@ -3049,6 +3325,13 @@ var FakeGitHub = class {
       const list2 = [...r.pulls.values()].filter((x) => state === "all" || x.state === state).filter((x) => !head || `${r.owner}:${x.head}` === head);
       return reply(200, page(list2.map((x) => this.pullJson(r, x))));
     }
+    mm = rest.match(/^\/commits\/([\w.-]+)\/(check-runs|status)$/);
+    if (mm && method === "GET") {
+      const pr = [...r.pulls.values()].find((x) => x.sha === mm[1]);
+      if (mm[2] === "status") return reply(200, { state: "pending", statuses: [] });
+      const runs = pr?.checks ?? [];
+      return reply(200, { total_count: runs.length, check_runs: runs });
+    }
     mm = rest.match(/^\/pulls\/(\d+)(\/.*)?$/);
     if (mm) {
       const pr = r.pulls.get(Number(mm[1]));
@@ -3120,6 +3403,11 @@ var FakeGitHub = class {
       merged: x.merged,
       merged_by: x.merged_by ? { login: x.merged_by } : null,
       mergeable: x.mergeable,
+      mergeable_state: x.mergeable ? "clean" : "dirty",
+      draft: !!x.draft,
+      additions: x.stats?.additions ?? 0,
+      deletions: x.stats?.deletions ?? 0,
+      changed_files: x.stats?.changed_files ?? 0,
       html_url: `https://github.com/${r.owner}/${r.name}/pull/${x.number}`,
       head: { ref: x.head, sha: x.sha },
       base: { ref: x.base },
@@ -3234,7 +3522,7 @@ async function selftest() {
 }
 
 // packages/github/src/cli.ts
-var VERSION = "0.2.2";
+var VERSION = "0.2.3";
 if ((process.env.HTTPS_PROXY || process.env.https_proxy) && !process.env.NODE_USE_ENV_PROXY && !process.env.APM_NO_REEXEC && Number(process.versions.node.split(".")[0]) >= 22) {
   const r = spawnSync(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
     stdio: "inherit",
@@ -3332,6 +3620,32 @@ var rawList = (f, ...keys) => {
   }
   return out2.length ? out2 : void 0;
 };
+function deliveryFromJson(o, file) {
+  const text = (k) => {
+    const v = o[k];
+    if (v === void 0 || v === null) return void 0;
+    if (typeof v !== "string") throw new UsageError(`-f ${file}\uFF1A${k} \u8981\u662F\u5B57\u4E32`);
+    return v;
+  };
+  const items = (k) => {
+    const v = o[k];
+    if (v === void 0 || v === null) return void 0;
+    if (typeof v === "string") return [v];
+    if (Array.isArray(v) && v.every((x) => typeof x === "string")) return v;
+    throw new UsageError(`-f ${file}\uFF1A${k} \u8981\u662F\u5B57\u4E32\u9663\u5217`);
+  };
+  const known = /* @__PURE__ */ new Set(["tldr", "manual_checks", "highlights", "details", "summary", "pr_url"]);
+  const unknown = Object.keys(o).filter((k) => !known.has(k));
+  if (unknown.length) throw new UsageError(`-f ${file}\uFF1A\u4E0D\u8A8D\u8B58\u7684\u6B04\u4F4D ${unknown.join("\u3001")}\uFF08\u652F\u63F4 ${[...known].join(" / ")}\uFF09`);
+  return {
+    tldr: text("tldr"),
+    manual_checks: items("manual_checks"),
+    highlights: items("highlights"),
+    details: text("details"),
+    summary: text("summary"),
+    pr_url: text("pr_url")
+  };
+}
 var num = (f, k) => {
   const v = str(f, k);
   if (v === void 0) return void 0;
@@ -3395,6 +3709,23 @@ var tty = () => forceText || !!process.stdout.isTTY;
 function out(data, text) {
   if (text && tty() && !forceJson) process.stdout.write(text() + "\n");
   else process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+}
+function prLine(pr) {
+  const parts = [];
+  if (pr.state !== "open") parts.push(pr.state === "merged" ? "\u5DF2\u5408\u4F75" : "\u5DF2\u95DC\u9589\uFF08\u6C92\u5408\u4F75\uFF09");
+  if (pr.draft) parts.push("\u8349\u7A3F");
+  if (pr.changed_files !== null) parts.push(`${pr.changed_files} \u500B\u6A94\u6848 +${pr.additions ?? 0} \u2212${pr.deletions ?? 0}`);
+  const c = pr.checks;
+  if (!c.total) parts.push("\u6C92\u6709 CI \u6AA2\u67E5");
+  else if (c.failed) parts.push(`\u6AA2\u67E5 ${c.failed} \u9805\u5931\u6557\uFF08${c.failing.slice(0, 3).join("\u3001")}${c.failing.length > 3 ? "\u2026" : ""}\uFF09`);
+  else if (c.pending) parts.push(`\u6AA2\u67E5\u9032\u884C\u4E2D ${c.passed}/${c.total}`);
+  else parts.push(`\u6AA2\u67E5\u5168\u90E8\u901A\u904E\uFF08${c.total} \u9805\uFF09`);
+  if (pr.state === "open") {
+    if (pr.mergeable === false || pr.mergeable_state === "dirty") parts.push("\u6709\u885D\u7A81\uFF0C\u5408\u4F75\u4E0D\u4E86");
+    else if (pr.mergeable_state === "behind") parts.push("\u843D\u5F8C\u65BC\u76EE\u6A19\u5206\u652F");
+    else if (pr.mergeable === null) parts.push("GitHub \u9084\u5728\u7B97\u80FD\u4E0D\u80FD\u5408\u4F75");
+  }
+  return parts.join(" \xB7 ");
 }
 var fmtTime = (t) => t ? new Date(t).toLocaleString() : "\u2014";
 var fmtLeft = (s) => s === null || s === void 0 ? "" : s <= 0 ? "\u5DF2\u904E\u671F" : s < 120 ? `${s} \u79D2` : `${Math.round(s / 60)} \u5206`;
@@ -3547,6 +3878,8 @@ Worker
   apm checkpoint --summary "\u2026" [--next "\u2026"] [--progress 60] [--commit abc123] [--artifact \u8DEF\u5F91]
   apm submit --tldr "\u4E00\u53E5\u8A71\u7D50\u8AD6" [--highlight "\u6210\u679C\u8981\u9EDE"] [--manual-check "\u9700\u4EBA\u5DE5\u78BA\u8A8D\u9805"] [--details-file \u660E\u7D30.md] [--pr \u7DB2\u5740]
              \uFF08\u4E5F\u53EF\u7528 -f delivery.json \u6216 --summary-file \u8AAA\u660E.md / --summary "\u2026"\uFF1B\u6A94\u540D\u5BEB - \u5F9E stdin \u8B80\u53D6\uFF1B\u52A0 --no-open-pr \u4E0D\u81EA\u52D5\u958B PR\uFF09
+             \uFF08--highlight\u3001--manual-check \u53EF\u91CD\u8907\uFF1Bdetails \u8D85\u904E ${RESULT_LIMITS.details} \u5B57\u6703\u622A\u65B7\uFF0C\u5B8C\u6574\u6E2C\u8A66\u8F38\u51FA\u8ACB\u653E PR \u6216\u9644\u4EF6\uFF09
+             \uFF08\u52A0 --dry-run \u53EA\u9810\u89BD\u5BE9\u7684\u4EBA\u6703\u770B\u5230\u7684\u6A23\u5B50\uFF0C\u4E0D\u63D0\u4EA4\uFF09
   apm block --reason "\u2026"
   apm release [--reason usage_limit|interrupted|released|error] [--note "\u4EA4\u63A5\u8AAA\u660E"]
   apm current                    \u624B\u4E0A\u7684\u4EFB\u52D9
@@ -3562,7 +3895,8 @@ PM
   apm task add <\u9805\u76EE> --key k --title "\u2026" [--desc "\u2026"] [--acceptance "\u2026"] [--caps code] [--deps api,#57] [--human]
   apm task edit <\u7DE8\u865F> [--title \u2026] [--desc \u2026] [--acceptance \u2026] [--caps \u2026] [--deps \u2026] [--human true|false]
   apm task cancel <\u7DE8\u865F> [--note "\u2026"]
-  apm review <\u7DE8\u865F> --approve|--reject [--comment "\u2026"] [--human] [--no-merge]
+  apm review <\u7DE8\u865F> --approve|--reject [--comment "\u2026"] [--checked 1,3|all] [--human] [--no-merge]
+                                 --checked\uFF1A\u4EA4\u4ED8\u88E1\u300C\u9700\u8981\u4F60\u624B\u52D5\u78BA\u8A8D\u300D\u5DF2\u78BA\u8A8D\u7684\u7DE8\u865F\uFF08apm task show \u5217\u51FA\uFF09\uFF0C\u7D50\u679C\u8A18\u9032 review \u8A18\u9304
   apm unblock <\u7DE8\u865F> [--note "\u2026"]
   apm revoke <\u7DE8\u865F> [--note "\u2026"]          \u6536\u56DE\u6B63\u5728\u57F7\u884C\u7684\u4EFB\u52D9
   apm reconcile [--dry-run]               \u8B93\u6A19\u7C64\u8DDF\u4E0A\u9396\uFF0C\u88DC\u4E0A\u5728 GitHub \u7DB2\u9801\u4E0A\u505A\u7684 PR review
@@ -3853,7 +4187,7 @@ ${why.slice(0, 10).map((x) => `#${x.number}\uFF1A${x.reason}`).join("\n")}` : ""
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new UsageError(`-f ${jsonFile} \u5FC5\u9808\u662F JSON \u7269\u4EF6\uFF08\u652F\u63F4 tldr / manual_checks / highlights / details / summary / pr_url\uFF09`);
       }
-      fromFile = parsed;
+      fromFile = deliveryFromJson(parsed, jsonFile);
     }
     const summaryFile = str(f, "summary-file");
     const summaryRaw = str(f, "summary");
@@ -3865,6 +4199,22 @@ ${why.slice(0, 10).map((x) => `#${x.number}\uFF1A${x.reason}`).join("\n")}` : ""
     const manualChecks = rawList(f, "manual-check", "manual-checks") ?? fromFile.manual_checks;
     const highlights = rawList(f, "highlight", "highlights") ?? fromFile.highlights;
     const prUrl = str(f, "pr") ?? fromFile.pr_url;
+    if (f["dry-run"] === true) {
+      const { input, truncated } = clipResultInput({ summary, tldr, manual_checks: manualChecks, highlights, details, pr_url: prUrl });
+      const norm = normalizeResultInput(input);
+      if (!hasResultContent(norm)) throw new UsageError("\u4EA4\u4ED8\u9700\u8981\u8AAA\u660E\u5167\u5BB9\uFF1A\u8ACB\u586B --tldr / --highlight / --summary\uFF08\u6216 -f delivery.json / --summary-file\uFF09");
+      const preview = formatResultMarkdown(norm);
+      const hints = [
+        !norm.tldr ? "\u6C92\u6709 --tldr\uFF1A\u5BE9\u7684\u4EBA\u7B2C\u4E00\u773C\u770B\u4E0D\u5230\u7D50\u8AD6" : "",
+        !norm.highlights?.length ? "\u6C92\u6709 --highlight\uFF1A\u5EFA\u8B70\u5217 3\uFF5E5 \u689D\u4E3B\u8981\u6210\u679C" : "",
+        truncated.length ? `${truncated.join("\u3001")} \u592A\u9577\uFF0C\u63D0\u4EA4\u6642\u6703\u622A\u65B7` : ""
+      ].filter(Boolean);
+      out(
+        { dry_run: true, result: norm, preview, ...truncated.length ? { truncated } : {}, hints },
+        () => [`\u2500\u2500 \u9810\u89BD\uFF08\u6C92\u6709\u63D0\u4EA4\uFF09\u2500\u2500`, "", preview, ...hints.length ? ["", ...hints.map((h) => `\u63D0\u793A\uFF1A${h}`)] : []].join("\n")
+      );
+      return;
+    }
     const w = await ctx.worker();
     const r = await w.submit({
       summary,
@@ -3875,7 +4225,13 @@ ${why.slice(0, 10).map((x) => `#${x.number}\uFF1A${x.reason}`).join("\n")}` : ""
       pr_url: prUrl,
       open_pr: f["open-pr"] !== false
     });
-    out(r, () => `#${r.task} \u5DF2\u4EA4\u4ED8\uFF0C\u7B49\u5F85 review${r.pr_url ? `\uFF1A${r.pr_url}${r.pr_created ? "\uFF08apm \u958B\u7684 PR\uFF09" : ""}` : `\uFF08\u6C92\u6709 PR${r.pr_error ? `\uFF1A${r.pr_error}` : ""}\uFF09`}`);
+    out(
+      r,
+      () => [
+        `#${r.task} \u5DF2\u4EA4\u4ED8\uFF0C\u7B49\u5F85 review${r.pr_url ? `\uFF1A${r.pr_url}${r.pr_created ? "\uFF08apm \u958B\u7684 PR\uFF09" : ""}` : `\uFF08\u6C92\u6709 PR${r.pr_error ? `\uFF1A${r.pr_error}` : ""}\uFF09`}`,
+        r.truncated?.length ? `\u6CE8\u610F\uFF1A${r.truncated.join("\u3001")} \u592A\u9577\uFF0C\u5DF2\u622A\u65B7\uFF08\u4E0A\u9650\uFF1Atldr ${RESULT_LIMITS.tldr} \u5B57\u3001\u6BCF\u689D\u8981\u9EDE\u6216\u5F85\u78BA\u8A8D ${RESULT_LIMITS.item} \u5B57\u4E14\u6700\u591A ${RESULT_LIMITS.items} \u689D\u3001summary ${RESULT_LIMITS.summary} \u5B57\u3001details ${RESULT_LIMITS.details} \u5B57\uFF09` : ""
+      ].filter(Boolean).join("\n")
+    );
   },
   async block(ctx) {
     const w = await ctx.worker();
@@ -3964,7 +4320,8 @@ ${r.hint}` : ""}`);
     const f = ctx.args.flags;
     const pm = ctx.pm();
     if (sub === "show") {
-      const r = await pm.showTask(taskNo(ref));
+      const r = await pm.showTask(taskNo(ref), { pr: true });
+      const checks2 = r.result ? extractStructuredResult(r.result).manualChecks : [];
       out(
         r,
         () => [
@@ -3979,6 +4336,10 @@ ${r.acceptance}` : "",
 \u4EA4\u4ED8\uFF1A
 ${formatResultMarkdown(r.result)}${r.result.pr_url ? `
 PR\uFF1A${r.result.pr_url}` : ""}` : "",
+          r.pr ? `PR \u72C0\u614B\uFF1A${"error" in r.pr ? `\u8B80\u4E0D\u5230\uFF08${r.pr.error}\uFF09` : prLine(r.pr)}` : "",
+          checks2.length && r.state === "in_review" ? `
+\u4EBA\u5DE5\u78BA\u8A8D\u9805\uFF08apm review --checked \u7528\u9019\u4E9B\u7DE8\u865F\uFF09\uFF1A
+${checks2.map((x, i) => `  ${i + 1}. ${x}`).join("\n")}` : "",
           r.blocked_reason ? `
 \u53D7\u963B\uFF1A${r.blocked_reason}` : "",
           r.worklog.length ? `
@@ -4031,10 +4392,23 @@ ${r.worklog.map((e) => `  ${fmtTime(e.at)} ${e.worker_id} ${e.kind === "checkpoi
     const decision = f.approve === true ? "approve" : f.reject === true ? "reject" : str(f, "decision");
     if (decision !== "approve" && decision !== "reject") throw new UsageError('\u7528\u6CD5\uFF1Aapm review <\u7DE8\u865F> --approve \u6216 --reject --comment "\u610F\u898B"');
     const comment = str(f, "comment") ?? "";
-    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : void 0 });
+    const rawChecked = list(f, "checked");
+    let checked = [];
+    if (rawChecked?.length === 1 && rawChecked[0] === "all") checked = "all";
+    else if (rawChecked) {
+      checked = rawChecked.map((x) => {
+        const v = Number(x);
+        if (!Number.isInteger(v) || v < 1) throw new UsageError(`--checked \u8981\u5BEB\u7DE8\u865F\uFF08\u5F9E 1 \u7B97\uFF0C\u4F8B\u5982 --checked 1,3\uFF09\u6216 all\uFF0C\u300C${x}\u300D\u4E0D\u5C0D`);
+        return v - 1;
+      });
+    }
+    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : void 0, checked });
     out(
       r,
-      () => r.decision === "approve" ? `#${r.task} \u901A\u904E${r.merged ? "\uFF0CPR \u5DF2\u5408\u4F75" : ""}${r.unlocked.length ? `\uFF1B\u89E3\u9396 ${r.unlocked.map((x) => `#${x}`).join("\u3001")}` : ""}${r.delivered ? "\uFF1B\u9805\u76EE\u5168\u90E8\u5B8C\u6210\uFF0C\u5DF2\u4EA4\u4ED8" : ""}` : `#${r.task} \u5DF2\u9000\u56DE\u4FEE\u6539`
+      () => [
+        r.decision === "approve" ? `#${r.task} \u901A\u904E${r.merged ? "\uFF0CPR \u5DF2\u5408\u4F75" : ""}${r.unlocked.length ? `\uFF1B\u89E3\u9396 ${r.unlocked.map((x) => `#${x}`).join("\u3001")}` : ""}${r.delivered ? "\uFF1B\u9805\u76EE\u5168\u90E8\u5B8C\u6210\uFF0C\u5DF2\u4EA4\u4ED8" : ""}` : `#${r.task} \u5DF2\u9000\u56DE\u4FEE\u6539`,
+        r.unconfirmed?.length ? `\u6CE8\u610F\uFF1A${r.unconfirmed.length} \u9805\u4EBA\u5DE5\u78BA\u8A8D\u6C92\u6709\u6A19\u8A18\u70BA\u5DF2\u78BA\u8A8D\uFF08\u5DF2\u8A18\u5728 review \u8A18\u9304\u88E1\uFF09\uFF1A${r.unconfirmed.join("\uFF1B")}` : ""
+      ].filter(Boolean).join("\n")
     );
   },
   async unblock(ctx) {

@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { Task } from '@agent-pm/core';
 import type { Vec3 } from '../layout.ts';
+import { fx } from '../store.ts';
 import { STATE_META } from '../theme.ts';
 import { Label } from './Label.tsx';
 
@@ -14,7 +15,7 @@ interface Props {
   onSelect: (id: string) => void;
 }
 
-/** 将长标题拆成最多 2 行，避免 9 字截断后看不清版本号或关键动作 */
+/** 將長標題拆成最多 2 行，避免 9 字截斷後看不清版本號或關鍵動作 */
 function wrapTitle(s: string, lineLen = 13, maxLines = 2): string[] {
   const clean = s.trim();
   if (clean.length <= lineLen) return [clean];
@@ -70,13 +71,17 @@ export function TaskNode({ task, position, selected, dimmed = false, onSelect }:
         glow = 0.3;
         break;
     }
+    // 剛發生變化（新事件，或回放走到這一步）：亮一下、彈一下，1.4 秒內淡掉
+    const since = performance.now() - (fx.flashes.get(task.id) ?? -1e9);
+    const flash = since >= 0 && since < 1400 ? 1 - since / 1400 : 0;
+    glow += flash * 1.4;
     if (mat.current) {
       mat.current.emissiveIntensity = THREE.MathUtils.lerp(mat.current.emissiveIntensity, glow, 0.25);
       mat.current.color.lerp(color, 0.12);
       mat.current.emissive.lerp(color, 0.12);
     }
     if (pad.current) {
-      const s = THREE.MathUtils.lerp(pad.current.scale.x, hover || selected ? 1.12 : 1, 0.2);
+      const s = THREE.MathUtils.lerp(pad.current.scale.x, (hover || selected ? 1.12 : 1) + flash * 0.3, 0.2);
       pad.current.scale.set(s, 1, s);
       pad.current.position.y = 0.14 + lift;
     }
@@ -86,7 +91,7 @@ export function TaskNode({ task, position, selected, dimmed = false, onSelect }:
     }
     if (halo.current) {
       const m = halo.current.material as THREE.MeshBasicMaterial;
-      m.opacity = task.state === 'pending' ? 0.05 : 0.1 + 0.08 * Math.sin(t * 2);
+      m.opacity = (task.state === 'pending' ? 0.05 : 0.1 + 0.08 * Math.sin(t * 2)) + flash * 0.5;
     }
   });
 

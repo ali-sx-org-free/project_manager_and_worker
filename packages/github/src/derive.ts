@@ -1,6 +1,6 @@
 import {
-  briefResultSummary,
   buildResume,
+  deliveryWorklogSummary,
   INTERRUPT_LABEL,
   normalizeResultInput,
   type InterruptReason,
@@ -225,8 +225,7 @@ export function replay(entries: Entry[]): Replayed {
         });
         r.result = { ...norm, submitted_by: m.worker, submitted_at: e.at };
         // 交付說明也記進接力記錄：被退回時，接手的人看到的「做到哪了」是這次交付，而不是更早的交接
-        const brief = briefResultSummary(r.result, 240) || norm.summary;
-        log({ kind: 'checkpoint', worker_id: m.worker, attempt: m.attempt, at: e.at, summary: `交付：${brief}`, progress: 100 });
+        log({ kind: 'checkpoint', worker_id: m.worker, attempt: m.attempt, at: e.at, summary: deliveryWorklogSummary(r.result), progress: 100 });
         break;
       }
       case 'blocked': {

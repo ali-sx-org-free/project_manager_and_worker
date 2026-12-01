@@ -9,15 +9,25 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { formatResultMarkdown, type InterruptReason, type ProjectRole, type TaskResultInput } from '@agent-pm/core';
+import {
+  clipResultInput,
+  extractStructuredResult,
+  formatResultMarkdown,
+  hasResultContent,
+  normalizeResultInput,
+  RESULT_LIMITS,
+  type InterruptReason,
+  type ProjectRole,
+  type TaskResultInput,
+} from '@agent-pm/core';
 import { resolveToken } from './client.ts';
 import { Hub } from './hub.ts';
 import { apmHome, defaultWorkerId, loadConfig, saveConfig, StateFile, type LocalConfig } from './local.ts';
-import { PmOps, type Plan, type PlanTask } from './pm.ts';
+import { PmOps, type Plan, type PlanTask, type PrStatus } from './pm.ts';
 import { LeaseLost, NothingHeld, WorkerOps, type WorkerIdentity } from './worker.ts';
 import { selftest } from './selftest.ts';
 
-export const VERSION = '0.2.2';
+export const VERSION = '0.2.3';
 
 // ───────────────────────── 走代理的環境 ─────────────────────────
 
@@ -138,6 +148,33 @@ const rawList = (f: Args['flags'], ...keys: string[]): string[] | undefined => {
   }
   return out.length ? out : undefined;
 };
+/** -f delivery.json 的內容：清單欄位寫成一個字串也接受，類型不對就直接報錯，不要悄悄丟掉 */
+function deliveryFromJson(o: Record<string, unknown>, file: string): TaskResultInput {
+  const text = (k: string): string | undefined => {
+    const v = o[k];
+    if (v === undefined || v === null) return undefined;
+    if (typeof v !== 'string') throw new UsageError(`-f ${file}：${k} 要是字串`);
+    return v;
+  };
+  const items = (k: string): string[] | undefined => {
+    const v = o[k];
+    if (v === undefined || v === null) return undefined;
+    if (typeof v === 'string') return [v];
+    if (Array.isArray(v) && v.every((x) => typeof x === 'string')) return v as string[];
+    throw new UsageError(`-f ${file}：${k} 要是字串陣列`);
+  };
+  const known = new Set(['tldr', 'manual_checks', 'highlights', 'details', 'summary', 'pr_url']);
+  const unknown = Object.keys(o).filter((k) => !known.has(k));
+  if (unknown.length) throw new UsageError(`-f ${file}：不認識的欄位 ${unknown.join('、')}（支援 ${[...known].join(' / ')}）`);
+  return {
+    tldr: text('tldr'),
+    manual_checks: items('manual_checks'),
+    highlights: items('highlights'),
+    details: text('details'),
+    summary: text('summary'),
+    pr_url: text('pr_url'),
+  };
+}
 const num = (f: Args['flags'], k: string): number | undefined => {
   const v = str(f, k);
   if (v === undefined) return undefined;
@@ -219,6 +256,25 @@ const tty = () => forceText || !!process.stdout.isTTY;
 function out(data: unknown, text?: () => string) {
   if (text && tty() && !forceJson) process.stdout.write(text() + '\n');
   else process.stdout.write(JSON.stringify(data, null, 2) + '\n');
+}
+
+/** 一行看懂 PR：改了多少、檢查、能不能合併 */
+function prLine(pr: PrStatus): string {
+  const parts: string[] = [];
+  if (pr.state !== 'open') parts.push(pr.state === 'merged' ? '已合併' : '已關閉（沒合併）');
+  if (pr.draft) parts.push('草稿');
+  if (pr.changed_files !== null) parts.push(`${pr.changed_files} 個檔案 +${pr.additions ?? 0} −${pr.deletions ?? 0}`);
+  const c = pr.checks;
+  if (!c.total) parts.push('沒有 CI 檢查');
+  else if (c.failed) parts.push(`檢查 ${c.failed} 項失敗（${c.failing.slice(0, 3).join('、')}${c.failing.length > 3 ? '…' : ''}）`);
+  else if (c.pending) parts.push(`檢查進行中 ${c.passed}/${c.total}`);
+  else parts.push(`檢查全部通過（${c.total} 項）`);
+  if (pr.state === 'open') {
+    if (pr.mergeable === false || pr.mergeable_state === 'dirty') parts.push('有衝突，合併不了');
+    else if (pr.mergeable_state === 'behind') parts.push('落後於目標分支');
+    else if (pr.mergeable === null) parts.push('GitHub 還在算能不能合併');
+  }
+  return parts.join(' · ');
 }
 
 const fmtTime = (t: number | null | undefined) => (t ? new Date(t).toLocaleString() : '—');
@@ -389,6 +445,8 @@ Worker
   apm checkpoint --summary "…" [--next "…"] [--progress 60] [--commit abc123] [--artifact 路徑]
   apm submit --tldr "一句話結論" [--highlight "成果要點"] [--manual-check "需人工確認項"] [--details-file 明細.md] [--pr 網址]
              （也可用 -f delivery.json 或 --summary-file 說明.md / --summary "…"；檔名寫 - 從 stdin 讀取；加 --no-open-pr 不自動開 PR）
+             （--highlight、--manual-check 可重複；details 超過 ${RESULT_LIMITS.details} 字會截斷，完整測試輸出請放 PR 或附件）
+             （加 --dry-run 只預覽審的人會看到的樣子，不提交）
   apm block --reason "…"
   apm release [--reason usage_limit|interrupted|released|error] [--note "交接說明"]
   apm current                    手上的任務
@@ -404,7 +462,8 @@ PM
   apm task add <項目> --key k --title "…" [--desc "…"] [--acceptance "…"] [--caps code] [--deps api,#57] [--human]
   apm task edit <編號> [--title …] [--desc …] [--acceptance …] [--caps …] [--deps …] [--human true|false]
   apm task cancel <編號> [--note "…"]
-  apm review <編號> --approve|--reject [--comment "…"] [--human] [--no-merge]
+  apm review <編號> --approve|--reject [--comment "…"] [--checked 1,3|all] [--human] [--no-merge]
+                                 --checked：交付裡「需要你手動確認」已確認的編號（apm task show 列出），結果記進 review 記錄
   apm unblock <編號> [--note "…"]
   apm revoke <編號> [--note "…"]          收回正在執行的任務
   apm reconcile [--dry-run]               讓標籤跟上鎖，補上在 GitHub 網頁上做的 PR review
@@ -708,7 +767,7 @@ const commands: Record<string, Handler> = {
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new UsageError(`-f ${jsonFile} 必須是 JSON 物件（支援 tldr / manual_checks / highlights / details / summary / pr_url）`);
       }
-      fromFile = parsed as TaskResultInput;
+      fromFile = deliveryFromJson(parsed as Record<string, unknown>, jsonFile);
     }
 
     const summaryFile = str(f, 'summary-file');
@@ -732,6 +791,23 @@ const commands: Record<string, Handler> = {
     const highlights = rawList(f, 'highlight', 'highlights') ?? fromFile.highlights;
     const prUrl = str(f, 'pr') ?? fromFile.pr_url;
 
+    if (f['dry-run'] === true) {
+      // 只預覽：印出審的人會看到的樣子（Issue 留言、PR 正文、管理端審閱卡片都從這份 Markdown 來），不改 hub
+      const { input, truncated } = clipResultInput({ summary, tldr, manual_checks: manualChecks, highlights, details, pr_url: prUrl });
+      const norm = normalizeResultInput(input);
+      if (!hasResultContent(norm)) throw new UsageError('交付需要說明內容：請填 --tldr / --highlight / --summary（或 -f delivery.json / --summary-file）');
+      const preview = formatResultMarkdown(norm);
+      const hints = [
+        !norm.tldr ? '沒有 --tldr：審的人第一眼看不到結論' : '',
+        !norm.highlights?.length ? '沒有 --highlight：建議列 3～5 條主要成果' : '',
+        truncated.length ? `${truncated.join('、')} 太長，提交時會截斷` : '',
+      ].filter(Boolean);
+      out({ dry_run: true, result: norm, preview, ...(truncated.length ? { truncated } : {}), hints }, () =>
+        [`── 預覽（沒有提交）──`, '', preview, ...(hints.length ? ['', ...hints.map((h) => `提示：${h}`)] : [])].join('\n'),
+      );
+      return;
+    }
+
     const w = await ctx.worker();
     const r = await w.submit({
       summary,
@@ -742,7 +818,16 @@ const commands: Record<string, Handler> = {
       pr_url: prUrl,
       open_pr: f['open-pr'] !== false,
     });
-    out(r, () => `#${r.task} 已交付，等待 review${r.pr_url ? `：${r.pr_url}${r.pr_created ? '（apm 開的 PR）' : ''}` : `（沒有 PR${r.pr_error ? `：${r.pr_error}` : ''}）`}`);
+    out(r, () =>
+      [
+        `#${r.task} 已交付，等待 review${r.pr_url ? `：${r.pr_url}${r.pr_created ? '（apm 開的 PR）' : ''}` : `（沒有 PR${r.pr_error ? `：${r.pr_error}` : ''}）`}`,
+        r.truncated?.length
+          ? `注意：${r.truncated.join('、')} 太長，已截斷（上限：tldr ${RESULT_LIMITS.tldr} 字、每條要點或待確認 ${RESULT_LIMITS.item} 字且最多 ${RESULT_LIMITS.items} 條、summary ${RESULT_LIMITS.summary} 字、details ${RESULT_LIMITS.details} 字）`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    );
   },
 
   async block(ctx) {
@@ -837,7 +922,8 @@ const commands: Record<string, Handler> = {
     const f = ctx.args.flags;
     const pm = ctx.pm();
     if (sub === 'show') {
-      const r = await pm.showTask(taskNo(ref));
+      const r = await pm.showTask(taskNo(ref), { pr: true });
+      const checks = r.result ? extractStructuredResult(r.result).manualChecks : [];
       out(r, () =>
         [
           `#${r.number} ${r.title}（${r.project.key}/${r.key}）${STATE_ZH[r.state] ?? r.state} ${r.progress}% · 第 ${r.attempt} 次領取`,
@@ -847,6 +933,10 @@ const commands: Record<string, Handler> = {
           r.acceptance ? `\n驗收標準：\n${r.acceptance}` : '',
           r.result
             ? `\n交付：\n${formatResultMarkdown(r.result)}${r.result.pr_url ? `\nPR：${r.result.pr_url}` : ''}`
+            : '',
+          r.pr ? `PR 狀態：${'error' in r.pr ? `讀不到（${r.pr.error}）` : prLine(r.pr)}` : '',
+          checks.length && r.state === 'in_review'
+            ? `\n人工確認項（apm review --checked 用這些編號）：\n${checks.map((x, i) => `  ${i + 1}. ${x}`).join('\n')}`
             : '',
           r.blocked_reason ? `\n受阻：${r.blocked_reason}` : '',
           r.worklog.length ? `\n接力記錄：\n${r.worklog.map((e) => `  ${fmtTime(e.at)} ${e.worker_id} ${e.kind === 'checkpoint' ? `${e.progress}% ${e.summary}` : `中斷（${e.reason}）${e.summary}`}`).join('\n')}` : '',
@@ -902,11 +992,27 @@ const commands: Record<string, Handler> = {
     const decision = f.approve === true ? 'approve' : f.reject === true ? 'reject' : str(f, 'decision');
     if (decision !== 'approve' && decision !== 'reject') throw new UsageError('用法：apm review <編號> --approve 或 --reject --comment "意見"');
     const comment = str(f, 'comment') ?? '';
-    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : undefined });
+    // --checked 1,3 或 --checked all：交付裡「需要你手動確認」哪幾項已經確認（編號從 1 算，看 apm task show）
+    const rawChecked = list(f, 'checked');
+    let checked: number[] | 'all' = [];
+    if (rawChecked?.length === 1 && rawChecked[0] === 'all') checked = 'all';
+    else if (rawChecked) {
+      checked = rawChecked.map((x) => {
+        const v = Number(x);
+        if (!Number.isInteger(v) || v < 1) throw new UsageError(`--checked 要寫編號（從 1 算，例如 --checked 1,3）或 all，「${x}」不對`);
+        return v - 1;
+      });
+    }
+    const r = await ctx.pm().review(n, decision, comment, { human: f.human === true, merge: f.merge === false ? false : undefined, checked });
     out(r, () =>
-      r.decision === 'approve'
-        ? `#${r.task} 通過${r.merged ? '，PR 已合併' : ''}${r.unlocked.length ? `；解鎖 ${r.unlocked.map((x) => `#${x}`).join('、')}` : ''}${r.delivered ? '；項目全部完成，已交付' : ''}`
-        : `#${r.task} 已退回修改`,
+      [
+        r.decision === 'approve'
+          ? `#${r.task} 通過${r.merged ? '，PR 已合併' : ''}${r.unlocked.length ? `；解鎖 ${r.unlocked.map((x) => `#${x}`).join('、')}` : ''}${r.delivered ? '；項目全部完成，已交付' : ''}`
+          : `#${r.task} 已退回修改`,
+        r.unconfirmed?.length ? `注意：${r.unconfirmed.length} 項人工確認沒有標記為已確認（已記在 review 記錄裡）：${r.unconfirmed.join('；')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
     );
   },
 

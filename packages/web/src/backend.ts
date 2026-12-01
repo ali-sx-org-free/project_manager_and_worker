@@ -25,6 +25,8 @@ export const backend: {
   api: PmApi | null;
   /** 本機管理端額外的接口（對齊標籤、收回任務、清理鎖、立即同步） */
   hub: (path: string, body?: unknown) => Promise<unknown>;
+  /** 本機管理端的只讀接口（例如 PR 狀態） */
+  hubGet: (path: string) => Promise<unknown>;
   sim: Simulator | null;
   /** 換一個人的視角；null 回到自己 */
   viewAs: (userId: string | null) => void;
@@ -38,6 +40,12 @@ export const backend: {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body ?? {}),
     });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
+    return data;
+  },
+  hubGet: async (path) => {
+    const res = await fetch(`${serverBase()}${path}`);
     const data = await res.json().catch(() => null);
     if (!res.ok) throw new Error(data?.error?.message ?? `HTTP ${res.status}`);
     return data;

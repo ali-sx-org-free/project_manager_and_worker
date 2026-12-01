@@ -145,6 +145,9 @@ fi
      - **`--manual-check`**（可重複）：凡是本次**未執行**、**需人類手動驗收**或**有風險**的項目，必須單獨列出來（前端會高亮置頂顯示，不讓它埋在段落末尾）；沒有就省略。
      - **`--highlight`**（可重複）：3～5 條簡短白話要點，說明核心成果。
      - **`--details` / `--details-file`**（可選，填 `-` 從 stdin 讀）：哈希校驗、資料庫遷移號、測試命令輸出、分支與最後 commit 等完整技術證據全放這裡（前端預設折疊，備查用）。
+     - 想另外補充的話（例如有一條驗收標準要 PM 決定）用 `--summary`，會顯示在「補充說明」，不會因為填了 details 被蓋掉。
+     - 先加 `--dry-run` 預覽審批人會看到的樣子（不會提交），確認結論在最前面、待確認項沒有漏，再去掉 `--dry-run` 正式交付。
+     - 長度上限：tldr 600 字、每條要點或待確認 600 字（最多 20 條）、summary 8000 字、details 20000 字，超過會截斷。完整測試輸出放 PR 或附件，details 只放關鍵結果。
      - 也可寫成 JSON 檔一次提交：`apm submit -f delivery.json`（鍵為 `tldr`、`manual_checks`、`highlights`、`details`、`pr_url`）；若只寫自由 Markdown 說明，請用 `--summary-file 說明.md`（或 `--summary -` 從 stdin 讀），遵循 `### 結論`、`### ⚠️ 需要你確認`、`### 主要成果`、`<details><summary>技術自檢明細</summary>...</details>` 分段。
    - 寫代碼的任務：任務分支上還沒有 PR 時，**apm 會自己用任務分支開一個**（標題是 `git.pr_title`，正文是你的結構化交付說明加 `git.pr_body_footer`，目標是 `git.base` 或預設分支），返回的 `pr_url` 就是它。想自己寫 PR 說明的話，先 `gh pr create --repo <git.repo> --head "$B" …`，再把網址傳給 `--pr`。
    - 返回裡有 `pr_error` 而這是寫代碼的任務：多半是分支沒推上去。檢查 `git push` 的結果，在回報裡告訴使用者。

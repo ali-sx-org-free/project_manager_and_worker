@@ -36,45 +36,114 @@ const cleanList = (v: unknown): string[] | undefined => {
   return items.length ? items : undefined;
 };
 
-/** 把結構化欄位格式化為乾淨、適合 GitHub Issue / PR 閱讀的 Markdown */
-export function formatResultMarkdown(r: Pick<TaskResultInput, 'summary' | 'tldr' | 'manual_checks' | 'highlights' | 'details'>): string {
+// ───────────────────────── 長度上限 ─────────────────────────
+
+/** 交付各欄位的長度上限。跟檢查點一樣不能無限長：hub 上一次交付是一條 Issue 留言，
+ *  GitHub 單條留言最多 65536 字元，超過會整條寫失敗。 */
+export const RESULT_LIMITS = {
+  tldr: 600,
+  /** manual_checks / highlights 每一條 */
+  item: 600,
+  /** manual_checks / highlights 各自最多幾條 */
+  items: 20,
+  summary: 8000,
+  details: 20000,
+} as const;
+
+const clip = (s: string, max: number): string => {
+  if (s.length <= max) return s;
+  const note = `\n\n…（已截斷，原文 ${s.length} 字）`;
+  return s.slice(0, Math.max(0, max - note.length)).trimEnd() + note;
+};
+const clipLine = (s: string, max: number): string => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
+
+/** 按 RESULT_LIMITS 截斷，並說明截了哪些欄位（apm 會提示 worker） */
+export function clipResultInput(input: TaskResultInput): { input: TaskResultInput; truncated: string[] } {
+  const truncated: string[] = [];
+  const text = (key: 'summary' | 'tldr' | 'details', max: number, line = false) => {
+    const v = cleanStr(input[key]);
+    if (v === undefined) return undefined;
+    if (v.length > max) truncated.push(key);
+    return line ? clipLine(v, max) : clip(v, max);
+  };
+  const items = (key: 'manual_checks' | 'highlights') => {
+    const v = cleanList(input[key]);
+    if (!v) return undefined;
+    if (v.length > RESULT_LIMITS.items || v.some((x) => x.length > RESULT_LIMITS.item)) truncated.push(key);
+    return v.slice(0, RESULT_LIMITS.items).map((x) => clipLine(x, RESULT_LIMITS.item));
+  };
+  return {
+    input: {
+      summary: text('summary', RESULT_LIMITS.summary),
+      tldr: text('tldr', RESULT_LIMITS.tldr, true),
+      manual_checks: items('manual_checks'),
+      highlights: items('highlights'),
+      details: text('details', RESULT_LIMITS.details),
+      pr_url: cleanStr(input.pr_url),
+    },
+    truncated,
+  };
+}
+
+// ───────────────────────── 合成給人看的 Markdown ─────────────────────────
+
+type Sections = Pick<TaskResultInput, 'tldr' | 'manual_checks' | 'highlights' | 'details'>;
+
+/** 只用結構化欄位拼出的 Markdown；withDetails=false 時不含技術明細（存進 hub 留言 meta 的精簡版） */
+function renderSections(r: Sections, withDetails = true): string {
   const tldr = cleanStr(r.tldr);
   const manualChecks = cleanList(r.manual_checks);
   const highlights = cleanList(r.highlights);
-  const details = cleanStr(r.details);
-  const summary = cleanStr(r.summary);
-
-  const hasStructured = !!(tldr || manualChecks?.length || highlights?.length || details);
-  if (!hasStructured) return summary ?? '';
-
+  const details = withDetails ? cleanStr(r.details) : undefined;
   const parts: string[] = [];
   if (tldr) parts.push(`### 結論\n\n${tldr}`);
-  if (manualChecks?.length) {
-    parts.push(`### ⚠️ 需要你確認\n\n${manualChecks.map((x) => `- [ ] ${x}`).join('\n')}`);
-  }
-  if (highlights?.length) {
-    parts.push(`### 主要成果\n\n${highlights.map((x) => `- ${x}`).join('\n')}`);
-  }
-  if (summary && summary !== tldr && !details) {
-    parts.push(summary);
-  }
-  if (details) {
-    parts.push(`<details>\n<summary>技術自檢明細</summary>\n\n${details}\n</details>`);
-  }
+  if (manualChecks?.length) parts.push(`### ⚠️ 需要你確認\n\n${manualChecks.map((x) => `- [ ] ${x}`).join('\n')}`);
+  if (highlights?.length) parts.push(`### 主要成果\n\n${highlights.map((x) => `- ${x}`).join('\n')}`);
+  if (details) parts.push(`<details>\n<summary>技術自檢明細</summary>\n\n${details}\n</details>`);
   return parts.join('\n\n');
 }
 
-/** 規範化交付輸入：結構化欄位與舊版純 summary 完全兼容，確保總有可讀的 summary */
-export function normalizeResultInput(input: TaskResultInput): NormalizedResultInput {
-  const tldr = cleanStr(input.tldr);
-  const manual_checks = cleanList(input.manual_checks);
-  const highlights = cleanList(input.highlights);
-  const details = cleanStr(input.details);
-  const pr_url = cleanStr(input.pr_url);
-  const rawSummary = cleanStr(input.summary);
+const hasSections = (r: Sections) =>
+  !!(cleanStr(r.tldr) || cleanList(r.manual_checks)?.length || cleanList(r.highlights)?.length || cleanStr(r.details));
 
-  const hasStructured = !!(tldr || manual_checks?.length || highlights?.length || details);
-  const summary = rawSummary ?? (hasStructured ? formatResultMarkdown({ tldr, manual_checks, highlights, details }) : '');
+/** worker 自己寫的 summary。apm／系統自動拼出來的 summary（等於 tldr，或等於結構化欄位拼成的 Markdown）不算，
+ *  否則同一段內容會在留言、PR 和審閱卡片裡重複出現 */
+export function freeSummary(r: Pick<TaskResultInput, 'summary'> & Sections): string | undefined {
+  const s = cleanStr(r.summary);
+  if (!s || !hasSections(r)) return s;
+  if (s === cleanStr(r.tldr) || s === renderSections(r) || s === renderSections(r, false)) return undefined;
+  return s;
+}
+
+/** 把結構化欄位格式化為乾淨、適合 GitHub Issue / PR 閱讀的 Markdown。
+ *  worker 另外寫的 summary 放在「補充說明」，不會因為填了 details 或 highlights 就被丟掉 */
+export function formatResultMarkdown(r: Pick<TaskResultInput, 'summary'> & Sections): string {
+  if (!hasSections(r)) return cleanStr(r.summary) ?? '';
+  const free = freeSummary(r);
+  const head = renderSections(r, false);
+  const details = cleanStr(r.details);
+  return [
+    head,
+    free ? `### 補充說明\n\n${free}` : '',
+    details ? `<details>\n<summary>技術自檢明細</summary>\n\n${details}\n</details>` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+/** 存進 hub 留言 meta 的 summary：worker 自己寫的就原樣存；只填了結構化欄位時存不含明細的精簡版。
+ *  舊版 apm 只認 summary，這樣它也看得到結論和要點；明細另外存在 details，不必存兩份 */
+export function compactResultSummary(r: Pick<TaskResultInput, 'summary'> & Sections): string {
+  return freeSummary(r) ?? (renderSections(r, false) || cleanStr(r.details) || '');
+}
+
+/** 規範化交付輸入：結構化欄位與舊版純 summary 完全兼容，確保總有可讀的 summary；超過 RESULT_LIMITS 的部分截斷 */
+export function normalizeResultInput(raw: TaskResultInput): NormalizedResultInput {
+  const input = clipResultInput(raw ?? {}).input;
+  const { tldr, manual_checks, highlights, details, pr_url } = input;
+  const rawSummary = cleanStr(input.summary);
+  const hasStructured = hasSections(input);
+  const summary = rawSummary ?? (hasStructured ? renderSections({ tldr, manual_checks, highlights, details }) : '');
 
   return {
     summary,
@@ -90,6 +159,32 @@ export function normalizeResultInput(input: TaskResultInput): NormalizedResultIn
 export function hasResultContent(input: TaskResultInput): boolean {
   const n = normalizeResultInput(input);
   return Boolean(n.summary || n.tldr || n.manual_checks?.length || n.highlights?.length || n.details);
+}
+
+/** 交付寫進接力記錄的那一條：被退回時，接手的人從這裡看「上次做了什麼」，所以除了結論也帶上要點和待確認項 */
+export function deliveryWorklogSummary(result: Pick<TaskResult, 'summary' | 'tldr' | 'manual_checks' | 'highlights' | 'details'>): string {
+  if (!hasSections(result)) return `交付：${clip(cleanStr(result.summary) ?? '', 4000)}`;
+  const lines = [`交付：${briefResultSummary(result, 300)}`];
+  for (const h of cleanList(result.highlights) ?? []) lines.push(`- ${clipLine(h, 200)}`);
+  const checks = cleanList(result.manual_checks) ?? [];
+  if (checks.length) lines.push('', `需要人工確認：${checks.map((x) => clipLine(x, 120)).join('；')}`);
+  const free = freeSummary(result);
+  if (free) lines.push('', clip(free, 1500));
+  return lines.join('\n');
+}
+
+/** review 意見後面附上「需要你手動確認」的勾選結果。網頁和 apm review 用同一個格式，hub 上的記錄才一致。
+ *  批准時一律附上（沒勾的也列出來，記錄誰批准時哪些沒確認）；退回時只有勾過的才附，告訴 worker 哪些已經沒問題 */
+export function reviewCommentWithChecks(
+  comment: string,
+  manualChecks: string[],
+  checked: (index: number) => boolean,
+  decision: 'approve' | 'reject',
+): string {
+  const ticked = manualChecks.filter((_, i) => checked(i)).length;
+  if (!manualChecks.length || (decision === 'reject' && !ticked)) return comment.trim();
+  const list = manualChecks.map((x, i) => `- [${checked(i) ? 'x' : ' '}] ${x}`).join('\n');
+  return [comment.trim(), `人工確認 ${ticked}/${manualChecks.length}：\n${list}`].filter(Boolean).join('\n\n');
 }
 
 /** 取一句話短摘要（給列表、接力記錄、通知使用） */
@@ -120,14 +215,14 @@ function parseBulletItems(block: string): string[] {
   return items;
 }
 
-/** 把舊版擠成一整段的「...。 1. ...。 2. ...」自動整理成帶換行的可讀 Markdown */
+/** 把舊版擠成一整段的長文字整理成帶換行的可讀 Markdown：
+ *  - 「…。 1. …。 2. …」這種編號，每條另起一段
+ *  - 中文句號、問號、驚嘆號後面還跟著空白，多半是原本的換行被壓掉了，也另起一段 */
 function formatLegacyWall(text: string): string | null {
   if (text.includes('\n') || text.length < 120) return null;
-  // 必須至少包含連續的 1. 和 2. 編號段落（出現在句末標點或空白之後）
-  if (!/(?:^|[。；;.!！?\s])1\.\s+/.test(text) || !/[。；;.!！?\s]2\.\s+/.test(text)) return null;
   const formatted = text
-    .replace(/([。；;！!？?])\s*(\d+\.\s+)/g, '$1\n\n$2')
-    .replace(/\s+(依任務|依任务|純維運|纯运维|本摘要|完整診斷|完整诊断)/g, '\n\n$1');
+    .replace(/([。；;！!？?])\s*(\d+[.)、]\s+)/g, '$1\n\n$2')
+    .replace(/([。！？])[ \t\u3000]+(?=\S)/g, '$1\n\n');
   return formatted !== text ? formatted : null;
 }
 
@@ -140,16 +235,15 @@ export function extractStructuredResult(result: Pick<TaskResult, 'summary' | 'tl
   const summary = cleanStr(result.summary) ?? '';
 
   if (tldr || manualChecks.length || highlights.length || details) {
-    // 只有當 summary 不是系統自動拼出來的時候，或者用戶額外填了正文且沒填 tldr/highlights 時，才保留 body
-    const autoRendered = formatResultMarkdown({ tldr, manual_checks: manualChecks, highlights, details });
-    const showBody = Boolean(summary && summary !== autoRendered && summary !== tldr && !highlights.length && !details);
+    // worker 自己另外寫的 summary 一律保留成正文；系統自動拼出來的不重複顯示
+    const body = freeSummary(result);
     return {
       structured: true,
       tldr,
       manualChecks,
       highlights,
       details,
-      ...(showBody ? { body: summary } : {}),
+      ...(body ? { body } : {}),
     };
   }
 
@@ -169,6 +263,7 @@ export function extractStructuredResult(result: Pick<TaskResult, 'summary' | 'tl
   type SectionKind = 'tldr' | 'manual' | 'highlights' | 'details' | 'other';
   const classifyHeading = (raw: string): SectionKind | null => {
     const h = raw.replace(/^[#*\s⚠️⚠✅✓]+|[：:*\s]+$/g, '').trim();
+    if (/^(補充說明|补充说明|說明|说明|備註|备注|notes?)$/i.test(h)) return 'other';
     if (/^(結論|结论|總結|总结|tl;?dr|一句話結論|一句话结论)$/i.test(h)) return 'tldr';
     if (/^(需要你確認|需要你确认|需要確認|需要确认|需要人工確認|需要人工确认|人工驗收|人工验收|注意事項|注意事项|風險提示|风险提示|manual[\s_-]?checks?)$/i.test(h))
       return 'manual';
@@ -198,6 +293,8 @@ export function extractStructuredResult(result: Pick<TaskResult, 'summary' | 'tl
         matchedSections = true;
         continue;
       }
+      // 不認識的標題（例如「### 測試結果」）結束上一段，連標題一起放進正文，不要被吞進要點或待確認清單
+      current = 'other';
     }
     const boldLabelMatch = line.match(/^\s*\*\*(.+?)\*\*\s*[：:]\s*(.*)$/);
     if (boldLabelMatch) {

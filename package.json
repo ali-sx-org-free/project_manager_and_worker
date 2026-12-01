@@ -17,7 +17,7 @@
     "sim": "npm start -w @agent-pm/simulator",
     "runner": "npm start -w @agent-pm/runner --",
     "build": "npm run build -w @agent-pm/web",
-    "test": "npm test -w @agent-pm/core && npm test -w @agent-pm/server && npm test -w @agent-pm/github && npm test -w @agent-pm/console",
+    "test": "npm test -w @agent-pm/core && npm test -w @agent-pm/server && npm test -w @agent-pm/github && npm test -w @agent-pm/console && npm test -w @agent-pm/web",
     "typecheck": "tsc -p packages/core && tsc -p packages/server && tsc -p packages/simulator && tsc -p packages/runner && tsc -p packages/web && tsc -p packages/github && tsc -p packages/console",
     "console": "npm start -w @agent-pm/console --",
     "console:fake": "npm start -w @agent-pm/console -- --fake",

@@ -42,6 +42,10 @@ interface FPull {
   user: string;
   reviews: { user: string; state: string; body: string; submitted_at: number }[];
   sha: string;
+  draft?: boolean;
+  stats?: { additions: number; deletions: number; changed_files: number };
+  /** CI 檢查（check runs） */
+  checks?: { name: string; status: 'queued' | 'in_progress' | 'completed'; conclusion: string | null }[];
 }
 interface FRepo {
   owner: string;
@@ -154,6 +158,12 @@ export class FakeGitHub {
     pr.merged_by = user;
   }
 
+  /** 模擬 PR 的改動統計和 CI 檢查結果 */
+  setPrStatus(full: string, n: number, st: { stats?: FPull['stats']; checks?: FPull['checks']; mergeable?: boolean; draft?: boolean }) {
+    const pr = this.repo(full).pulls.get(n)!;
+    Object.assign(pr, st);
+  }
+
   pull(full: string, n: number) {
     return this.repo(full).pulls.get(n);
   }
@@ -198,6 +208,10 @@ export class FakeGitHub {
   private route(method: string, u: URL, body: Record<string, unknown>, user: string, reply: (s: number, d?: unknown) => HttpResponse): HttpResponse {
     const p = u.pathname;
     const q = u.searchParams;
+    // 跟真 GitHub 一樣：Issue、留言、PR 的正文最多 65536 字元，超過就整個請求失敗
+    if ((method === 'POST' || method === 'PATCH') && typeof body.body === 'string' && body.body.length > 65536) {
+      return reply(422, { message: 'Validation Failed', errors: [{ resource: 'IssueComment', code: 'custom', field: 'body', message: 'body is too long (maximum is 65536 characters)' }] });
+    }
     if (p === '/user' && method === 'GET') return reply(200, { login: user });
     if (p === '/rate_limit') return reply(200, { resources: { core: { limit: 5000, remaining: 4999 } } });
     if ((p === '/user/repos' || /^\/orgs\/[^/]+\/repos$/.test(p)) && method === 'POST') {
@@ -408,6 +422,13 @@ export class FakeGitHub {
         .filter((x) => !head || `${r.owner}:${x.head}` === head);
       return reply(200, page(list.map((x) => this.pullJson(r, x))));
     }
+    mm = rest.match(/^\/commits\/([\w.-]+)\/(check-runs|status)$/);
+    if (mm && method === 'GET') {
+      const pr = [...r.pulls.values()].find((x) => x.sha === mm![1]);
+      if (mm[2] === 'status') return reply(200, { state: 'pending', statuses: [] });
+      const runs = pr?.checks ?? [];
+      return reply(200, { total_count: runs.length, check_runs: runs });
+    }
     mm = rest.match(/^\/pulls\/(\d+)(\/.*)?$/);
     if (mm) {
       const pr = r.pulls.get(Number(mm[1]));
@@ -483,6 +504,11 @@ export class FakeGitHub {
       merged: x.merged,
       merged_by: x.merged_by ? { login: x.merged_by } : null,
       mergeable: x.mergeable,
+      mergeable_state: x.mergeable ? 'clean' : 'dirty',
+      draft: !!x.draft,
+      additions: x.stats?.additions ?? 0,
+      deletions: x.stats?.deletions ?? 0,
+      changed_files: x.stats?.changed_files ?? 0,
       html_url: `https://github.com/${r.owner}/${r.name}/pull/${x.number}`,
       head: { ref: x.head, sha: x.sha },
       base: { ref: x.base },

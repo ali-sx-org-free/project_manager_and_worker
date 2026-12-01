@@ -1,4 +1,6 @@
 import {
+  clipResultInput,
+  compactResultSummary,
   formatResultMarkdown,
   hasResultContent,
   normalizeResultInput,
@@ -22,7 +24,7 @@ import {
 import type { Hub, ProjectInfo, TaskInfo } from './hub.ts';
 import type { HeldState, StateFile } from './local.ts';
 import { isAlive, type Lock, type LockPayload, type LockStatus } from './locks.ts';
-import { readCommentMeta } from './meta.ts';
+import { readCommentMeta, writeComment } from './meta.ts';
 
 export interface WorkerIdentity {
   id: string;
@@ -103,6 +105,33 @@ function renderAttempt(m: AttemptMeta, title: string): string {
   }
   lines.push('', '_這條留言會隨著檢查點更新（編輯留言不發通知）。_');
   return lines.join('\n');
+}
+
+/** GitHub 單條留言和 PR 正文最多 65536 字元，留點餘量 */
+const BODY_LIMIT = 60000;
+const DETAILS_MOVED = '_技術自檢明細太長，這裡不展開；用 `apm task show` 或管理端查看。_';
+
+/** 給人看的交付說明。放不下時先拿掉明細（明細還在 meta 裡，apm 和管理端讀得到） */
+function fitText(norm: TaskResultInput, limit: number): string {
+  const full = formatResultMarkdown(norm);
+  if (full.length <= limit || !norm.details) return full.slice(0, limit);
+  return `${formatResultMarkdown({ ...norm, details: undefined })}\n\n${DETAILS_MOVED}`.slice(0, limit);
+}
+
+/** 整條交付留言（meta + 給人看的文字）保證寫得進 GitHub：先省掉正文裡的明細，還不夠就再截 meta 裡的明細和 summary */
+function fitComment(meta: SubmittedMeta, head: string, norm: TaskResultInput): string {
+  const text = (budget: number) => `${head}\n\n${fitText(norm, budget)}`;
+  const size = (m: SubmittedMeta, t: string) => writeComment(m, t).length;
+  let body = text(BODY_LIMIT);
+  if (size(meta, body) <= BODY_LIMIT) return body;
+  body = text(Math.max(0, BODY_LIMIT - writeComment(meta, head).length - 2));
+  for (let i = 0; i < 8 && size(meta, body) > BODY_LIMIT; i++) {
+    if (meta.details && meta.details.length > 200) meta.details = `${meta.details.slice(0, Math.floor(meta.details.length / 2))}\n\n…（已截斷）`;
+    else if (meta.summary.length > 200) meta.summary = `${meta.summary.slice(0, Math.floor(meta.summary.length / 2))}…`;
+    else break;
+    body = text(Math.max(0, BODY_LIMIT - writeComment(meta, head).length - 2));
+  }
+  return body;
 }
 
 const REASON_TEXT: Record<string, string> = {
@@ -468,12 +497,13 @@ export class WorkerOps {
 
   async submit(
     r: TaskResultInput & { open_pr?: boolean },
-  ): Promise<{ task: number; pr_url: string | null; pr_created: boolean; pr_error?: string; url: string }> {
-    const norm = normalizeResultInput(r);
+  ): Promise<{ task: number; pr_url: string | null; pr_created: boolean; pr_error?: string; url: string; truncated?: string[] }> {
+    // 太長的欄位先截斷（上限見 RESULT_LIMITS），截了哪些在返回值裡告訴 worker
+    const { input, truncated } = clipResultInput(r);
+    const norm = normalizeResultInput(input);
     if (!hasResultContent(norm)) {
       throw new Error('交付需要說明內容：請填 --tldr / --highlight / --summary（或 -f delivery.json / --summary-file）');
     }
-    const rendered = formatResultMarkdown(norm);
     const s = this.requireHeld();
     await this.writeLock(s, 'submitted');
     let pr = norm.pr_url || (await this.findPr(s));
@@ -481,16 +511,18 @@ export class WorkerOps {
     let prError: string | undefined;
     if (!pr && r.open_pr !== false) {
       // 還沒有 PR：用任務分支開一個（不寫代碼的任務沒有分支，開不了就算了）
-      const o = await this.openPr(s, rendered);
+      const footer = s.pr_footer ?? `Task: ${this.hub.name}#${s.task}`;
+      const o = await this.openPr(s, fitText(norm, BODY_LIMIT - footer.length - 2));
       pr = o.url;
       created = !!o.url;
       prError = o.error;
     }
+    // meta 給程式讀：summary 只存 worker 自己寫的（沒寫就存不含明細的精簡版），明細只存在 details 一份
     const meta: SubmittedMeta = {
       kind: 'submitted',
       attempt: s.attempt,
       worker: this.me.id,
-      summary: norm.summary,
+      summary: compactResultSummary(norm),
       ...(norm.tldr ? { tldr: norm.tldr } : {}),
       ...(norm.manual_checks?.length ? { manual_checks: norm.manual_checks } : {}),
       ...(norm.highlights?.length ? { highlights: norm.highlights } : {}),
@@ -498,15 +530,19 @@ export class WorkerOps {
       pr_url: pr ?? undefined,
       at: this.hub.now(),
     };
-    await this.hub.comment(
-      s.task,
-      meta as unknown as SubmittedMeta & Record<string, unknown>,
-      `**已交付，等待 review** · ${this.me.id}（第 ${s.attempt} 次領取）${pr ? `\n\nPR：${pr}` : ''}\n\n${rendered}`,
-    );
+    const head = `**已交付，等待 review** · ${this.me.id}（第 ${s.attempt} 次領取）${pr ? `\n\nPR：${pr}` : ''}`;
+    await this.hub.comment(s.task, meta as unknown as SubmittedMeta & Record<string, unknown>, fitComment(meta, head, norm));
     const t = await this.hub.task(s.task);
     await this.hub.setStatus(t, 'in_review');
     await this.finish(s);
-    return { task: s.task, pr_url: pr, pr_created: created, ...(prError ? { pr_error: prError } : {}), url: t.url };
+    return {
+      task: s.task,
+      pr_url: pr,
+      pr_created: created,
+      ...(prError ? { pr_error: prError } : {}),
+      url: t.url,
+      ...(truncated.length ? { truncated } : {}),
+    };
   }
 
   private async openPr(s: HeldState, summary: string): Promise<{ url: string | null; error?: string }> {
