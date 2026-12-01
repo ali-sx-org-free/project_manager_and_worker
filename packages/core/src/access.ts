@@ -10,6 +10,7 @@ import {
   type ProjectRole,
   type Snapshot,
   type Task,
+  type TaskResultInput,
   type User,
   type UserInput,
   type Worker,
@@ -151,7 +152,7 @@ export class Scoped {
   saveCheckpoint(workerId: string, taskId: string, cp: CheckpointInput) {
     return this.engine.saveCheckpoint(this.worker(workerId).id, taskId, cp);
   }
-  submitResult(workerId: string, taskId: string, result: { summary: string; pr_url?: string }): Task {
+  submitResult(workerId: string, taskId: string, result: TaskResultInput): Task {
     return this.engine.submitResult(this.worker(workerId).id, taskId, result);
   }
   reportBlocked(workerId: string, taskId: string, reason: string): Task {

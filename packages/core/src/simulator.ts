@@ -408,7 +408,13 @@ export class Simulator {
           await this.sleep(7000);
         } else {
           await this.api.submitResult(w.id, task.id, {
-            summary: `已完成「${task.title}」，依驗收標準自查通過。`,
+            tldr: `已完成「${task.title}」並通過自動驗收，點批准即可結案${isDev ? '並解鎖下游任務' : ''}。`,
+            manual_checks: isDev ? ['抽查介面互動或重點邊界情境是否符合預期'] : undefined,
+            highlights: [
+              `完成「${task.title}」核心項目：${task.description || '依任務說明實作'}`,
+              `已對照驗收標準逐條自查通過`,
+            ],
+            details: `- 分支：\`${task.branch}\`\n- 驗收標準：${task.acceptance || '已自查通過'}\n- 執行次數：第 ${task.attempt} 次領取`,
             pr_url: isDev ? `https://github.com/example/site/pull/${100 + Math.floor(this.rand() * 900)}` : undefined,
           });
           this.log(`${w.name} 提交「${task.title}」`);

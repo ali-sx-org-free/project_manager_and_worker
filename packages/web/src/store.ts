@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import type { Me, Member, PmEvent, Project, ProjectRole, Snapshot, Task, User, Worker } from '@agent-pm/core';
+import type { Me, Member, PmEvent, Project, ProjectRole, Snapshot, Task, TaskState, User, Worker } from '@agent-pm/core';
 
 /** 只給動畫用的瞬時狀態，放在 React 之外，由 useFrame 每幀讀取 */
 export const fx = {
@@ -50,6 +50,14 @@ interface State extends World {
   view: '3d' | 'list';
   /** 'all' 或某個項目 id */
   focus: string;
+  /** 隐藏已交付项目（至少存在进行中项目时生效） */
+  hideDelivered: boolean;
+  /** 点击底部图例按任务状态高亮筛选 */
+  stateFilter: TaskState | null;
+  /** 右侧工作台总览面板开关 */
+  overviewOpen: boolean;
+  /** 任務側欄寬屏閱讀開關 */
+  sideWide: boolean;
   /** 回放：只看前 N 個事件時的世界；null 表示實時 */
   replayIdx: number | null;
   /** GitHub hub 的狀態（只有連本機管理端時才有） */
@@ -87,6 +95,10 @@ export const useStore = create<State>((set, get) => ({
   selected: null,
   view: '3d',
   focus: 'all',
+  hideDelivered: true,
+  stateFilter: null,
+  overviewOpen: true,
+  sideWide: false,
   replayIdx: null,
   hub: null,
   hubOpen: false,
@@ -164,11 +176,21 @@ export function useWorld(): World {
   }, [projects, tasks, workers, events, replayIdx]);
 }
 
-/** 優先級高的排前面（3D 裡就是最靠近鏡頭的檯面），同優先級按建立時間 */
+/** 进行中的项目排最前（3D 里最靠近镜头），同状态按优先级高、创建时间新排序 */
 export const sortedProjects = (w: World) =>
-  Object.values(w.projects).sort(
-    (a, b) => b.priority - a.priority || a.created_at - b.created_at || a.id.localeCompare(b.id),
-  );
+  Object.values(w.projects).sort((a, b) => {
+    const aDel = a.status === 'delivered' ? 1 : 0;
+    const bDel = b.status === 'delivered' ? 1 : 0;
+    return aDel - bDel || b.priority - a.priority || b.created_at - a.created_at || a.id.localeCompare(b.id);
+  });
+
+/** 当前视图可见的项目：当开启「隐藏已交付」且存在进行中项目时，隐藏已交付项目（除非正聚焦它） */
+export const visibleProjects = (w: World, hideDelivered: boolean, focus: string) => {
+  const all = sortedProjects(w);
+  const hasActive = all.some((p) => p.status !== 'delivered');
+  if (!hideDelivered || !hasActive) return all;
+  return all.filter((p) => p.status !== 'delivered' || p.id === focus);
+};
 
 /** 我在這個項目裡的角色。管理員一律是負責人 */
 export function useRole(projectId: string | undefined): ProjectRole | null {

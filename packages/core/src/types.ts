@@ -66,8 +66,31 @@ export interface Project {
   delivered_at: number | null;
 }
 
+export interface TaskResultInput {
+  /** 完整文字說明（Markdown；已提供結構化欄位時可省略，系統會自動拼出兼容的 summary） */
+  summary?: string;
+  /** 一句話人話結論：做了什麼、目前系統處於什麼狀態、點批准意味著什麼 */
+  tldr?: string;
+  /** 需要審批人親自手動確認的事項或未覆蓋風險（沒有就省略） */
+  manual_checks?: string[];
+  /** 核心成果／主要改動要點（3～5 條白話短句） */
+  highlights?: string[];
+  /** 完整技術自檢明細、驗證命令、雜湊、遷移號等備查證據（前端預設折疊） */
+  details?: string;
+  /** 研發類任務的交付物是一個 PR，這裡只存鏈接 */
+  pr_url?: string;
+}
+
 export interface TaskResult {
   summary: string;
+  /** 一句話人話結論 */
+  tldr?: string;
+  /** 需要審批人親自手動確認的事項 */
+  manual_checks?: string[];
+  /** 核心成果／主要改動要點 */
+  highlights?: string[];
+  /** 完整技術自檢明細（備查，前端預設折疊） */
+  details?: string;
   /** 研發類任務的交付物是一個 PR，這裡只存鏈接 */
   pr_url?: string;
   submitted_by: string;

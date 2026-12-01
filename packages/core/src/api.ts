@@ -12,6 +12,7 @@ import {
   type ProjectRole,
   type Snapshot,
   type Task,
+  type TaskResultInput,
   type User,
   type UserInput,
   type Worker,
@@ -34,7 +35,7 @@ export interface PmApi {
   listClaimable(workerId: string): Promise<Task[]>;
   claimTask(workerId: string, taskId?: string): Promise<Task | null>;
   heartbeat(workerId: string, taskId: string): Promise<{ lease_expires_at: number }>;
-  submitResult(workerId: string, taskId: string, result: { summary: string; pr_url?: string }): Promise<Task>;
+  submitResult(workerId: string, taskId: string, result: TaskResultInput): Promise<Task>;
   saveCheckpoint(workerId: string, taskId: string, cp: CheckpointInput): Promise<{ seq: number; lease_expires_at: number }>;
   reportBlocked(workerId: string, taskId: string, reason: string): Promise<Task>;
   releaseTask(workerId: string, taskId: string, opts?: { reason?: InterruptReason; note?: string }): Promise<Task>;
@@ -65,7 +66,7 @@ export function localApi(engine: Engine, actor?: User): PmApi {
     listClaimable: wrap((w: string) => s.listClaimable(w)),
     claimTask: wrap((w: string, t?: string) => s.claimTask(w, t)),
     heartbeat: wrap((w: string, t: string) => s.heartbeat(w, t)),
-    submitResult: wrap((w: string, t: string, r: { summary: string; pr_url?: string }) => s.submitResult(w, t, r)),
+    submitResult: wrap((w: string, t: string, r: TaskResultInput) => s.submitResult(w, t, r)),
     reportBlocked: wrap((w: string, t: string, reason: string) => s.reportBlocked(w, t, reason)),
     saveCheckpoint: wrap((w: string, t: string, cp: CheckpointInput) => s.saveCheckpoint(w, t, cp)),
     releaseTask: wrap((w: string, t: string, opts?: { reason?: InterruptReason; note?: string }) =>

@@ -10,13 +10,29 @@ interface Props {
   task: Task;
   position: Vec3;
   selected: boolean;
+  dimmed?: boolean;
   onSelect: (id: string) => void;
 }
 
-const short = (s: string, n = 9) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+/** 将长标题拆成最多 2 行，避免 9 字截断后看不清版本号或关键动作 */
+function wrapTitle(s: string, lineLen = 13, maxLines = 2): string[] {
+  const clean = s.trim();
+  if (clean.length <= lineLen) return [clean];
+  const lines: string[] = [];
+  let rest = clean;
+  while (rest.length > 0 && lines.length < maxLines) {
+    if (lines.length === maxLines - 1) {
+      lines.push(rest.length > lineLen ? `${rest.slice(0, lineLen - 1)}…` : rest);
+      break;
+    }
+    lines.push(rest.slice(0, lineLen));
+    rest = rest.slice(lineLen).trimStart();
+  }
+  return lines;
+}
 
 /** 一個任務節點：六角形底座，顏色和動效表達狀態。 */
-export function TaskNode({ task, position, selected, onSelect }: Props) {
+export function TaskNode({ task, position, selected, dimmed = false, onSelect }: Props) {
   const [hover, setHover] = useState(false);
   const pad = useRef<THREE.Mesh>(null);
   const mat = useRef<THREE.MeshStandardMaterial>(null);
@@ -80,6 +96,8 @@ export function TaskNode({ task, position, selected, onSelect }: Props) {
     task.progress > 0 && task.progress < 100 && task.state !== 'done' && task.state !== 'in_review' && task.state !== 'pending';
   const waiting = partial && (task.state === 'ready' || task.state === 'changes_requested');
   const status = partial ? `${waiting ? '待接手' : meta.label} ${task.progress}%` : meta.label;
+  const titleLines = hover ? wrapTitle(task.title, 22, 3) : wrapTitle(task.title, 13, 2);
+  const labelOpacity = dimmed ? 0.25 : task.state === 'pending' ? 0.78 : 1;
   return (
     <group
       position={position}
@@ -145,14 +163,19 @@ export function TaskNode({ task, position, selected, onSelect }: Props) {
       )}
 
       <Label
-        position={[0, 0.25, 1.05]}
+        position={[0, hover ? 0.45 : 0.28, 1.1]}
         dot={meta.color}
-        border={selected ? '#ffffff' : hover ? meta.color : 'rgba(120,140,190,0.28)'}
+        border={selected ? '#ffffff' : hover ? meta.color : 'rgba(120,140,190,0.32)'}
+        bg={hover ? 'rgba(12,20,38,0.96)' : 'rgba(9,14,26,0.86)'}
         lines={[
-          { text: short(task.title), size: 16, weight: 600 },
-          { text: `${status}${tag}`, size: 12, color: task.state === 'pending' ? '#8090b0' : meta.color },
+          ...titleLines.map((line, i) => ({
+            text: line,
+            size: i === 0 ? 15 : 14,
+            weight: 600,
+          })),
+          { text: `${status}${tag}`, size: 11, color: task.state === 'pending' ? '#8090b0' : meta.color },
         ]}
-        opacity={task.state === 'pending' ? 0.75 : 1}
+        opacity={labelOpacity}
       />
     </group>
   );

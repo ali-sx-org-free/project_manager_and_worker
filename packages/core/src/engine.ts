@@ -1,4 +1,5 @@
 import type { Store } from './store.ts';
+import { normalizeResultInput } from './result.ts';
 import {
   PmError,
   ROLE_LABEL,
@@ -16,6 +17,7 @@ import {
   type Review,
   type Snapshot,
   type Task,
+  type TaskResultInput,
   type WorkLogEntry,
   type Worker,
   type WorkerInput,
@@ -625,15 +627,15 @@ export class Engine {
     return { w, t };
   }
 
-  submitResult(workerId: string, taskId: string, result: { summary: string; pr_url?: string }): Task {
+  submitResult(workerId: string, taskId: string, result: TaskResultInput): Task {
     return this.run(() => {
       const { w, t } = this.mustHold(workerId, taskId);
       const now = this.nowFn();
+      const norm = normalizeResultInput(result ?? {});
       t.state = 'in_review';
       t.progress = 100;
       t.result = {
-        summary: result.summary ?? '',
-        pr_url: result.pr_url || undefined,
+        ...norm,
         submitted_by: w.id,
         submitted_at: now,
       };

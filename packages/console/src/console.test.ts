@@ -48,12 +48,22 @@ test('管理端：網頁收到快照和事件，按鈕的操作寫回 hub', asyn
   // 一個 worker 領取並交付
   const w = new WorkerOps(fake.hub, { id: 'test-w', name: 'test-w', machine: 't', labels: ['code', 'docs'], projects: null, owner: 'you' }, new StateFile('demo/agent-pm-hub', 'test-w'));
   const c = (await w.claim())!;
-  await w.submit({ summary: '完成' });
+  await w.submit({
+    tldr: '已完成並通過自動驗收',
+    manual_checks: ['手動抽查頁面呈現'],
+    highlights: ['完成核心功能', '補齊自動化測試'],
+    details: 'commit abc1234',
+  });
   await fetch(`${url}/api/hub/sync`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   for (let i = 0; i < 30 && !msgs.some((m) => m.event?.type === 'task_submitted'); i++) await new Promise((r) => setTimeout(r, 100));
   const types = msgs.filter((m) => m.type === 'event').map((m) => m.event!.type);
   assert.ok(types.includes('task_claimed'), types.join(','));
   assert.ok(types.includes('task_submitted'), types.join(','));
+  const submittedEvt = msgs.find((m) => m.event?.type === 'task_submitted')!.event!;
+  assert.equal(submittedEvt.task?.result?.tldr, '已完成並通過自動驗收');
+  assert.deepEqual(submittedEvt.task?.result?.manual_checks, ['手動抽查頁面呈現']);
+  assert.deepEqual(submittedEvt.task?.result?.highlights, ['完成核心功能', '補齊自動化測試']);
+  assert.equal(submittedEvt.task?.result?.details, 'commit abc1234');
 
   // 網頁上按「批准」
   const r = await fetch(`${url}/api/tasks/${c.task.number}/review`, {

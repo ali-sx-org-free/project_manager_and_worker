@@ -188,7 +188,7 @@ function buildPrompt(task: Task, resume: ResumeContext | null): string {
     `你隨時可能被中斷，接手的 agent 只能看到檢查點，所以要寫到別人照著就能接著做的程度。`,
     `所有項目共用這一個倉庫。只在分支 ${task.branch} 上提交，不要切到別的分支，也不要改動其他項目的分支。`,
     `commit 標題以 [${task.project_key}/${task.key}] 開頭；開 PR 時標題也以它開頭。`,
-    `全部完成後調用 submit_result（worker_id、task_id、summary；代碼改動請開 PR 並填 pr_url）。`,
+    `全部完成後調用 submit_result（worker_id、task_id；請填結構化欄位：tldr 一句話白話結論、manual_checks 需審批人手動確認項、highlights 3~5 條核心成果、details 技術自檢明細；代碼改動請開 PR 並填 pr_url）。`,
     `如果任務本身無法繼續，調用 report_blocked 並說明原因。心跳由 runner 負責，你不需要調用 heartbeat。`,
   );
   return lines.filter((l, i) => l !== '' || lines[i - 1] !== '').join('\n');

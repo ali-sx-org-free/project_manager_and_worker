@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  briefResultSummary,
   INTERRUPT_LABEL,
   PRIORITY_LABEL,
   ROLE_LABEL,
@@ -9,8 +10,10 @@ import {
   type TaskState,
 } from '@agent-pm/core';
 import { backend } from '../backend.ts';
-import { sortedProjects, useRole, useStore, useWorld, type World } from '../store.ts';
-import { EVENT_COLOR, STATE_META, WORKER_COLORS, fmtTime } from '../theme.ts';
+import { sortedProjects, useRole, useStore, useWorld, visibleProjects, type World } from '../store.ts';
+import { EVENT_COLOR, STATE_META, WORKER_COLORS, fmtDateTime, fmtTime } from '../theme.ts';
+import { DeliveryCard } from './DeliveryCard.tsx';
+import { Markdown } from './Markdown.tsx';
 
 export function StatePill({ state }: { state: TaskState }) {
   const m = STATE_META[state];
@@ -27,23 +30,60 @@ function progress(world: World, projectId?: string) {
   return { done: tasks.filter((t) => t.state === 'done').length, total: tasks.length };
 }
 
-// ───────────────────────── 頂欄 ─────────────────────────
+// ───────────────────────── 顶栏 ─────────────────────────
+
+const fmtShortAge = (sec: number | null) => {
+  if (sec === null) return '同步中';
+  if (sec < 60) return `${sec}s 前`;
+  return `${Math.floor(sec / 60)}m 前`;
+};
+
+function HubSyncBtn() {
+  const hub = useStore((s) => s.hub);
+  const hubOpen = useStore((s) => s.hubOpen);
+  const set = useStore((s) => s.set);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 2000);
+    return () => clearInterval(t);
+  }, []);
+  if (!hub) return null;
+  const age = hub.last_sync ? Math.max(0, Math.round((Date.now() - hub.last_sync) / 1000)) : null;
+  const stale = !hub.error && age !== null && age > 60;
+  const cls = hub.error ? 'err' : stale ? 'stale' : 'live';
+  const shortRepo = hub.name.includes('/') ? hub.name.split('/').pop() : hub.name;
+  const badge = hub.error ? '同步异常' : stale ? `滞后 ${fmtShortAge(age)}` : fmtShortAge(age);
+  const tip = hub.error
+    ? `Hub ${hub.name} · 同步失败：${hub.error}`
+    : `Hub ${hub.name} · 上次同步 ${fmtShortAge(age)}${hub.syncing ? '（同步中）' : ''}`;
+  return (
+    <button className={`mode ${cls} hubbtn`} onClick={() => set({ hubOpen: !hubOpen })} title={tip}>
+      <i />
+      <span className="hub-repo">{shortRepo}</span>
+      <em className="hub-age">{badge}</em>
+    </button>
+  );
+}
 
 export function TopBar() {
   const world = useWorld();
   const mode = useStore((s) => s.mode);
   const view = useStore((s) => s.view);
   const focus = useStore((s) => s.focus);
+  const hideDelivered = useStore((s) => s.hideDelivered);
   const set = useStore((s) => s.set);
   const [speed, setSpeed] = useState(1);
-  const projects = sortedProjects(world);
-  const all = progress(world);
+  const allProjects = sortedProjects(world);
+  const projects = visibleProjects(world, hideDelivered, focus);
+  const activeCount = allProjects.filter((p) => p.status !== 'delivered').length;
+  const deliveredCount = allProjects.length - activeCount;
+  const visibleIds = new Set(projects.map((p) => p.id));
+  const shownTasks = Object.values(world.tasks).filter((t) => visibleIds.has(t.project_id));
+  const all = { done: shownTasks.filter((t) => t.state === 'done').length, total: shownTasks.length };
   const me = useStore((s) => s.me);
-  // 管理員（或服務沒啟用鑒權時）可以換成別人的視角，看看對方看得到什麼
   const canSwitch = !!me && (me.user.admin || !!me.acting_for);
   const others = useStore((s) => s.roster).filter((u) => !u.admin);
   const hub = useStore((s) => s.hub);
-  const hubOpen = useStore((s) => s.hubOpen);
 
   return (
     <header className="topbar">
@@ -51,25 +91,38 @@ export function TopBar() {
         <span className="logo" aria-hidden="true" />
         <div>
           <strong>Agent PM</strong>
-          <small>多 agent 項目管理 · 原型</small>
+          <small>多 Agent 项目管理</small>
         </div>
       </div>
 
-      <nav className="tabs" aria-label="項目">
+      <nav className="tabs" aria-label="项目">
         <button className={focus === 'all' ? 'on' : ''} onClick={() => set({ focus: 'all' })}>
           全部
           <em>
             {all.done}/{all.total}
           </em>
         </button>
+        {deliveredCount > 0 && activeCount > 0 && (
+          <button
+            className={`toggle-del ${!hideDelivered ? 'on' : ''}`}
+            title={hideDelivered ? '点击展开已交付的历史项目' : '点击隐藏已交付的历史项目'}
+            onClick={() => {
+              const next = !hideDelivered;
+              const focusDelivered = next && focus !== 'all' && world.projects[focus]?.status === 'delivered';
+              set({ hideDelivered: next, ...(focusDelivered ? { focus: 'all' } : {}) });
+            }}
+          >
+            {hideDelivered ? `已交付 +${deliveredCount}` : `隐藏已交付 (${deliveredCount})`}
+          </button>
+        )}
         {projects.map((p) => {
           const pr = progress(world, p.id);
           return (
-            <button key={p.id} className={focus === p.id ? 'on' : ''} onClick={() => set({ focus: p.id })}>
+            <button key={p.id} className={focus === p.id ? 'on' : ''} title={p.title} onClick={() => set({ focus: p.id })}>
               <i style={{ background: p.kind === 'dev' ? '#3b9dff' : '#3ddc97' }} />
-              {p.title}
+              <span className="tab-title">{p.title}</span>
               <em>{p.status === 'delivered' ? '已交付' : `${pr.done}/${pr.total}`}</em>
-              <em className={`prio p${p.priority}`} title={`優先級 ${p.priority}`}>
+              <em className={`prio p${p.priority}`} title={`优先级 ${p.priority}`}>
                 {PRIORITY_LABEL[p.priority] ?? p.priority}
               </em>
             </button>
@@ -80,10 +133,10 @@ export function TopBar() {
       <div className="right">
         {me &&
           (canSwitch && others.length > 0 ? (
-            <label className="ident" title="換成別人的視角：只看得到他參與的項目">
-              檢視身分
+            <label className="ident" title="换成别人的视角：只看得到他参与的项目">
+              视角
               <select value={me.acting_for ? me.user.id : ''} onChange={(e) => backend.viewAs(e.target.value || null)}>
-                <option value="">{me.acting_for?.name ?? me.user.name}（全部項目）</option>
+                <option value="">{me.acting_for?.name ?? me.user.name}（全部）</option>
                 {others.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.name}
@@ -97,7 +150,7 @@ export function TopBar() {
         {mode === 'demo' && (
           <button
             className="ghost"
-            title="模擬速度"
+            title="模拟速度"
             onClick={() => {
               const next = speed >= 4 ? 1 : speed * 2;
               setSpeed(next);
@@ -108,17 +161,14 @@ export function TopBar() {
           </button>
         )}
         {hub && mode === 'live' ? (
-          <button className={`mode live hubbtn ${hub.error ? 'err' : ''}`} onClick={() => set({ hubOpen: !hubOpen })} title="hub 狀態、鎖和 Worker 名冊">
-            <i />
-            GitHub · {hub.name}
-          </button>
+          <HubSyncBtn />
         ) : (
           <span className={`mode ${mode}`}>
             <i />
-            {mode === 'live' ? '實時連線' : mode === 'demo' ? '瀏覽器內模擬' : mode === 'denied' ? 'token 無效' : '連線中…'}
+            {mode === 'live' ? '实时连接' : mode === 'demo' ? '浏览器内模拟' : mode === 'denied' ? 'token 无效' : '连接中…'}
           </span>
         )}
-        <div className="seg" role="tablist" aria-label="視圖">
+        <div className="seg" role="tablist" aria-label="视图">
           <button className={view === '3d' ? 'on' : ''} onClick={() => set({ view: '3d' })}>
             3D
           </button>
@@ -131,60 +181,227 @@ export function TopBar() {
   );
 }
 
-// ───────────────────────── 圖例 ─────────────────────────
+// ───────────────────────── 图例（支持点击高亮筛选） ─────────────────────────
 
 export function Legend() {
   const world = useWorld();
   const focus = useStore((s) => s.focus);
-  const tasks = Object.values(world.tasks).filter((t) => focus === 'all' || t.project_id === focus);
+  const hideDelivered = useStore((s) => s.hideDelivered);
+  const stateFilter = useStore((s) => s.stateFilter);
+  const set = useStore((s) => s.set);
+  const visibleIds = new Set(visibleProjects(world, hideDelivered, focus).map((p) => p.id));
+  const tasks = Object.values(world.tasks).filter((t) =>
+    focus === 'all' ? visibleIds.has(t.project_id) : t.project_id === focus,
+  );
   return (
-    <div className="legend">
-      {TASK_STATES.map((s) => (
-        <span key={s} style={{ '--c': STATE_META[s].color } as React.CSSProperties}>
-          <i />
-          {STATE_META[s].label}
-          <b>{tasks.filter((t) => t.state === s).length}</b>
-        </span>
-      ))}
+    <div className="legend" role="group" aria-label="按状态高亮筛选">
+      {TASK_STATES.map((s) => {
+        const count = tasks.filter((t) => t.state === s).length;
+        const active = stateFilter === s;
+        return (
+          <button
+            key={s}
+            className={`legend-btn ${active ? 'on' : ''} ${count === 0 && !active ? 'zero' : ''}`}
+            style={{ '--c': STATE_META[s].color } as React.CSSProperties}
+            title={active ? '点击取消筛选' : `点击高亮「${STATE_META[s].label}」节点`}
+            onClick={() => set({ stateFilter: active ? null : s })}
+          >
+            <i />
+            {STATE_META[s].label}
+            <b>{count}</b>
+          </button>
+        );
+      })}
+      {stateFilter && (
+        <button className="legend-clear" onClick={() => set({ stateFilter: null })}>
+          清除筛选
+        </button>
+      )}
     </div>
   );
 }
 
-// ───────────────────────── 動態 ─────────────────────────
+// ───────────────────────── 动态 ─────────────────────────
+
+const ALERT_EVENTS = new Set(['task_blocked', 'lease_expired', 'review_rejected', 'worker_offline', 'task_released']);
 
 export function Feed() {
   const events = useStore((s) => s.events);
   const replayIdx = useStore((s) => s.replayIdx);
   const set = useStore((s) => s.set);
-  // 檢查點很頻繁，放進動態會把別的事件沖掉；它們在任務側欄的「接力記錄」裡
+  const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const shown = (replayIdx === null ? events : events.slice(0, replayIdx))
-    .filter((e) => e.type !== 'task_checkpoint' && e.message)
-    .slice(-7)
+    .filter((e) => e.type !== 'task_checkpoint' && e.message && (!onlyAlerts || ALERT_EVENTS.has(e.type)))
+    .slice(-12)
     .reverse();
   return (
-    <aside className="feed" aria-label="動態">
-      <h3>動態</h3>
-      {shown.length === 0 && <p className="muted">等待第一個事件…</p>}
+    <aside className="feed" aria-label="动态">
+      <div className="feed-head">
+        <h3>动态</h3>
+        <div className="feed-tabs">
+          <button className={!onlyAlerts ? 'on' : ''} onClick={() => setOnlyAlerts(false)}>
+            全部
+          </button>
+          <button className={onlyAlerts ? 'on' : ''} onClick={() => setOnlyAlerts(true)}>
+            告警
+          </button>
+        </div>
+      </div>
+      {shown.length === 0 && <p className="muted">{onlyAlerts ? '暂无告警事件' : '等待第一个事件…'}</p>}
       <ul>
-        {shown.map((e) => (
-          <li key={e.id}>
-            <i style={{ background: EVENT_COLOR[e.type] ?? '#8b98b5' }} />
-            <time>{fmtTime(e.ts)}</time>
-            {e.task_id ? (
-              <button className="link" onClick={() => set({ selected: e.task_id })}>
-                {e.message}
-              </button>
-            ) : (
-              <span>{e.message}</span>
-            )}
-          </li>
-        ))}
+        {shown.map((e) => {
+          const isLong = e.message.length > 52;
+          const isOpen = !!expanded[e.id];
+          return (
+            <li key={e.id}>
+              <i style={{ background: EVENT_COLOR[e.type] ?? '#8b98b5' }} />
+              <time title={new Date(e.ts).toLocaleString('zh-CN')}>{fmtDateTime(e.ts)}</time>
+              <div className="feed-msg">
+                {e.task_id ? (
+                  <button
+                    className={`link ${isLong && !isOpen ? 'feed-clamp' : ''}`}
+                    onClick={() => set({ selected: e.task_id })}
+                  >
+                    {e.message}
+                  </button>
+                ) : (
+                  <span className={isLong && !isOpen ? 'feed-clamp' : ''}>{e.message}</span>
+                )}
+                {isLong && (
+                  <button
+                    className="feed-more"
+                    onClick={() => setExpanded((m) => ({ ...m, [e.id]: !m[e.id] }))}
+                  >
+                    {isOpen ? '收起' : '展开'}
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </aside>
   );
 }
 
-// ───────────────────────── 時間軸回放 ─────────────────────────
+// ───────────────────────── 右侧工作台总览（待办队列 + Worker 面板） ─────────────────────────
+
+const QUEUE_ORDER: Record<TaskState, number> = {
+  blocked: 0,
+  in_review: 1,
+  changes_requested: 2,
+  claimed: 3,
+  ready: 4,
+  pending: 5,
+  done: 6,
+};
+
+export function OverviewPanel() {
+  const world = useWorld();
+  const focus = useStore((s) => s.focus);
+  const hideDelivered = useStore((s) => s.hideDelivered);
+  const open = useStore((s) => s.overviewOpen);
+  const set = useStore((s) => s.set);
+
+  const visibleIds = new Set(visibleProjects(world, hideDelivered, focus).map((p) => p.id));
+  const queue = Object.values(world.tasks)
+    .filter((t) => (focus === 'all' ? visibleIds.has(t.project_id) : t.project_id === focus) && t.state !== 'done')
+    .sort((a, b) => QUEUE_ORDER[a.state] - QUEUE_ORDER[b.state] || a.id.localeCompare(b.id));
+  const workers = Object.values(world.workers).sort((a, b) => {
+    const ao = a.status === 'online' ? 0 : 1;
+    const bo = b.status === 'online' ? 0 : 1;
+    return ao - bo || a.registered_at - b.registered_at || a.id.localeCompare(b.id);
+  });
+  const onlineCount = workers.filter((w) => w.status === 'online').length;
+
+  if (!open) {
+    return (
+      <button className="overview-toggle ghost" onClick={() => set({ overviewOpen: true })}>
+        工作台 · {queue.length} 待办 / {onlineCount}/{workers.length} Worker
+      </button>
+    );
+  }
+
+  return (
+    <aside className="overview" aria-label="工作台总览">
+      <div className="feed-head">
+        <h3>工作台</h3>
+        <button className="feed-more" onClick={() => set({ overviewOpen: false })}>
+          收起
+        </button>
+      </div>
+
+      <section className="ov-sec">
+        <div className="ov-title">
+          <span>待办与进行中</span>
+          <em>{queue.length}</em>
+        </div>
+        {queue.length === 0 ? (
+          <p className="muted ov-empty">当前没有未完成任务</p>
+        ) : (
+          <ul className="ov-list">
+            {queue.slice(0, 8).map((t) => (
+              <li key={t.id}>
+                <button className="ov-task" onClick={() => set({ selected: t.id })}>
+                  <i style={{ background: STATE_META[t.state].color }} />
+                  <div className="ov-task-main">
+                    <span className="ov-task-title">{t.title}</span>
+                    <small>
+                      {STATE_META[t.state].label}
+                      {t.progress > 0 && t.progress < 100 ? ` ${t.progress}%` : ''}
+                      {t.labels.length ? ` · ${t.labels.join(', ')}` : ''}
+                    </small>
+                  </div>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="ov-sec">
+        <div className="ov-title">
+          <span>Worker 状态</span>
+          <em>
+            {onlineCount}/{workers.length} 在线
+          </em>
+        </div>
+        {workers.length === 0 ? (
+          <p className="muted ov-empty">暂无注册 Worker</p>
+        ) : (
+          <ul className="ov-workers">
+            {workers.map((w, i) => {
+              const offline = w.status === 'offline';
+              const curTask = w.current_task ? world.tasks[w.current_task] : null;
+              return (
+                <li key={w.id} className={offline ? 'offline' : ''}>
+                  <div className="ov-w-head">
+                    <i style={{ background: offline ? '#5d6a86' : WORKER_COLORS[i % WORKER_COLORS.length] }} />
+                    <strong title={`${w.name} (${w.machine})`}>{w.name}</strong>
+                    <span className={`ov-badge ${offline ? 'off' : curTask ? 'busy' : 'idle'}`}>
+                      {offline ? '离线' : curTask ? '执行中' : '闲置'}
+                    </span>
+                  </div>
+                  {curTask && (
+                    <button className="ov-w-task link" onClick={() => set({ selected: curTask.id })}>
+                      → {curTask.title}
+                    </button>
+                  )}
+                  <div className="chips ov-chips">
+                    {w.labels.length > 0 ? w.labels.map((l) => <span key={l}>{l}</span>) : <small className="muted">无能力标签</small>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+    </aside>
+  );
+}
+
+// ───────────────────────── 时间轴回放 ─────────────────────────
 
 export function Timeline() {
   const events = useStore((s) => s.events);
@@ -207,11 +424,11 @@ export function Timeline() {
         }}
       />
       <span className="when">
-        {replayIdx === null ? '實時' : at ? `${fmtTime(at.ts)} · 第 ${value}/${events.length} 個事件` : '起點'}
+        {replayIdx === null ? '实时' : at ? `${fmtDateTime(at.ts)} · 第 ${value}/${events.length} 条` : '起点'}
       </span>
       {replayIdx !== null && (
         <button className="ghost" onClick={() => set({ replayIdx: null })}>
-          回到實時
+          回到实时
         </button>
       )}
     </div>
@@ -234,17 +451,20 @@ function LeaseCountdown({ task }: { task: Task }) {
 export function SidePanel() {
   const world = useWorld();
   const selected = useStore((s) => s.selected);
+  const sideWide = useStore((s) => s.sideWide);
   const events = useStore((s) => s.events);
   const replayIdx = useStore((s) => s.replayIdx);
   const set = useStore((s) => s.set);
   const [comment, setComment] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [expandedLogs, setExpandedLogs] = useState<Record<number, boolean>>({});
   const role = useRole(selected ? world.tasks[selected]?.project_id : undefined);
 
   useEffect(() => {
     setComment('');
     setError('');
+    setExpandedLogs({});
   }, [selected]);
 
   const task = selected ? world.tasks[selected] : undefined;
@@ -272,6 +492,7 @@ export function SidePanel() {
   const hands = new Set(task.worklog.map((e) => e.worker_id)).size;
   const replaying = replayIdx !== null;
   const canManage = role === 'manager';
+  const reviewTop = task.state === 'in_review' && !!task.result;
 
   const act = async (fn: () => Promise<unknown>) => {
     if (!backend.api) return;
@@ -287,109 +508,8 @@ export function SidePanel() {
     }
   };
 
-  return (
-    <aside className="side" aria-label="任務詳情">
-      <header>
-        <StatePill state={task.state} />
-        <button className="close" aria-label="關閉" onClick={() => set({ selected: null })}>
-          ×
-        </button>
-      </header>
-      <h2>{task.title}</h2>
-      <p className="muted">
-        {project?.title} · <code>{task.project_key}/{task.key}</code>
-        {(task as Task & { url?: string }).url && (
-          <>
-            {' · '}
-            <a href={(task as Task & { url?: string }).url} target="_blank" rel="noreferrer">
-              在 GitHub 上打開 #{task.id}
-            </a>
-          </>
-        )}
-      </p>
-      {(task as Task & { human_review?: boolean }).human_review && <p className="warn">這個任務必須由人批准（review:human）</p>}
-
-      <dl>
-        <dt>描述</dt>
-        <dd>{task.description || '—'}</dd>
-        <dt>驗收標準</dt>
-        <dd>{task.acceptance || '—'}</dd>
-        <dt>需要的能力</dt>
-        <dd className="chips">
-          {task.labels.length ? task.labels.map((l) => <span key={l}>{l}</span>) : '不限'}
-        </dd>
-        <dt>依賴</dt>
-        <dd className="deps">
-          {task.deps.length
-            ? task.deps.map((d) => (
-                <button key={d} className="link" onClick={() => set({ selected: d })}>
-                  <i style={{ background: STATE_META[world.tasks[d]?.state ?? 'pending'].color }} />
-                  {world.tasks[d]?.title ?? d}
-                </button>
-              ))
-            : '無，可直接開始'}
-        </dd>
-        <dt>執行者</dt>
-        <dd>
-          {task.assignee ? who(task.assignee) : task.last_assignee ? <>上一位：{who(task.last_assignee)}</> : '尚未領取'}
-          {task.attempt > 0 && <span className="muted"> · 第 {task.attempt} 次領取</span>}
-          {task.state === 'claimed' && !replaying && (
-            <div>
-              <LeaseCountdown task={task} />
-            </div>
-          )}
-        </dd>
-        {(task.progress > 0 || task.worklog.length > 0) && (
-          <>
-            <dt>進度</dt>
-            <dd>
-              <div className="progress" role="progressbar" aria-valuenow={task.progress} aria-valuemin={0} aria-valuemax={100}>
-                <i style={{ width: `${task.progress}%` }} />
-              </div>
-              <span className="muted">
-                {task.progress}% · 分支 <code>{task.branch}</code>
-              </span>
-            </dd>
-          </>
-        )}
-        {task.blocked_reason && (
-          <>
-            <dt>受阻原因</dt>
-            <dd className="warn">{task.blocked_reason}</dd>
-          </>
-        )}
-        {task.result && (
-          <>
-            <dt>交付</dt>
-            <dd>
-              {task.result.summary}
-              {task.result.pr_url && (
-                <div>
-                  <a href={task.result.pr_url} target="_blank" rel="noreferrer">
-                    {task.result.pr_url.replace('https://github.com/', '')}
-                  </a>
-                </div>
-              )}
-            </dd>
-          </>
-        )}
-        {task.reviews.length > 0 && (
-          <>
-            <dt>Review 記錄</dt>
-            <dd>
-              <ul className="reviews">
-                {task.reviews.map((r, i) => (
-                  <li key={i} className={r.decision}>
-                    <b>{r.decision === 'approve' ? '通過' : '退回'}</b> {r.reviewer} · {fmtTime(r.at)}
-                    {r.comment && <p>{r.comment}</p>}
-                  </li>
-                ))}
-              </ul>
-            </dd>
-          </>
-        )}
-      </dl>
-
+  const reviewActions = (
+    <>
       {!replaying && !canManage && (task.state === 'in_review' || task.state === 'blocked') && (
         <p className="muted">
           你在這個項目裡是{role ? ROLE_LABEL[role] : '訪客'}，只有負責人可以{task.state === 'blocked' ? '解除阻塞' : ' review'}。
@@ -430,32 +550,183 @@ export function SidePanel() {
         </div>
       )}
       {error && <p className="warn">{error}</p>}
+    </>
+  );
+
+  return (
+    <aside className="side" aria-label="任務詳情">
+      <header>
+        <StatePill state={task.state} />
+        <div className="side-head-actions">
+          <button
+            className="side-wide-btn"
+            title={sideWide ? '收窄側欄' : '寬屏閱讀'}
+            onClick={() => set({ sideWide: !sideWide })}
+          >
+            {sideWide ? '收窄' : '寬屏'}
+          </button>
+          <button className="close" aria-label="關閉" onClick={() => set({ selected: null })}>
+            ×
+          </button>
+        </div>
+      </header>
+      <h2>{task.title}</h2>
+      <p className="muted">
+        {project?.title} · <code>{task.project_key}/{task.key}</code>
+        {(task as Task & { url?: string }).url && (
+          <>
+            {' · '}
+            <a href={(task as Task & { url?: string }).url} target="_blank" rel="noreferrer">
+              在 GitHub 上打開 #{task.id}
+            </a>
+          </>
+        )}
+      </p>
+      {(task as Task & { human_review?: boolean }).human_review && <p className="warn">這個任務必須由人批准（review:human）</p>}
+
+      {reviewTop && task.result && (
+        <div className="review-stage">
+          <DeliveryCard
+            taskId={task.id}
+            result={task.result}
+            submitterName={name(task.result.submitted_by)}
+            prominent
+          />
+          {reviewActions}
+        </div>
+      )}
+
+      {task.state === 'blocked' && task.blocked_reason && (
+        <div className="review-stage blocked-stage">
+          <div className="dc-manual">
+            <div className="dc-manual-head">
+              <span>⛔ 任務受阻，等待處理</span>
+            </div>
+            <Markdown text={task.blocked_reason} />
+          </div>
+          {reviewActions}
+        </div>
+      )}
+
+      <dl>
+        <dt>描述</dt>
+        <dd>{task.description ? <Markdown text={task.description} /> : '—'}</dd>
+        <dt>驗收標準</dt>
+        <dd>{task.acceptance ? <Markdown text={task.acceptance} /> : '—'}</dd>
+        <dt>需要的能力</dt>
+        <dd className="chips">
+          {task.labels.length ? task.labels.map((l) => <span key={l}>{l}</span>) : '不限'}
+        </dd>
+        <dt>依賴</dt>
+        <dd className="deps">
+          {task.deps.length
+            ? task.deps.map((d) => (
+                <button key={d} className="link" onClick={() => set({ selected: d })}>
+                  <i style={{ background: STATE_META[world.tasks[d]?.state ?? 'pending'].color }} />
+                  {world.tasks[d]?.title ?? d}
+                </button>
+              ))
+            : '無，可直接開始'}
+        </dd>
+        <dt>執行者</dt>
+        <dd>
+          {task.assignee ? who(task.assignee) : task.last_assignee ? <>上一位：{who(task.last_assignee)}</> : '尚未領取'}
+          {task.attempt > 0 && <span className="muted"> · 第 {task.attempt} 次領取</span>}
+          {task.state === 'claimed' && !replaying && (
+            <div>
+              <LeaseCountdown task={task} />
+            </div>
+          )}
+        </dd>
+        {(task.progress > 0 || task.worklog.length > 0) && (
+          <>
+            <dt>進度</dt>
+            <dd>
+              <div className="progress" role="progressbar" aria-valuenow={task.progress} aria-valuemin={0} aria-valuemax={100}>
+                <i style={{ width: `${task.progress}%` }} />
+              </div>
+              <span className="muted">
+                {task.progress}% · 分支 <code>{task.branch}</code>
+              </span>
+            </dd>
+          </>
+        )}
+        {task.blocked_reason && task.state !== 'blocked' && (
+          <>
+            <dt>受阻原因</dt>
+            <dd className="warn">
+              <Markdown text={task.blocked_reason} />
+            </dd>
+          </>
+        )}
+        {task.result && !reviewTop && (
+          <>
+            <dt>交付</dt>
+            <dd>
+              <DeliveryCard taskId={task.id} result={task.result} submitterName={name(task.result.submitted_by)} />
+            </dd>
+          </>
+        )}
+        {task.reviews.length > 0 && (
+          <>
+            <dt>Review 記錄</dt>
+            <dd>
+              <ul className="reviews">
+                {task.reviews.map((r, i) => (
+                  <li key={i} className={r.decision}>
+                    <b>{r.decision === 'approve' ? '通過' : '退回'}</b> {r.reviewer} · {fmtTime(r.at)}
+                    {r.comment && <Markdown text={r.comment} className="review-md" />}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
+      </dl>
+
+      {!reviewTop && task.state !== 'blocked' && reviewActions}
 
       {task.worklog.length > 0 && (
         <>
           <h3>接力記錄{hands > 1 ? ` · 經過 ${hands} 個 worker` : ''}</h3>
           <ol className="worklog">
-            {task.worklog.map((e) => (
-              <li key={e.seq} className={e.kind}>
-                <i style={{ background: dot(e.worker_id) }} />
-                <div>
-                  <b>
-                    {name(e.worker_id)}
-                    {e.kind === 'checkpoint'
-                      ? ` · ${e.auto ? '自動檢查點' : '檢查點'}${e.progress !== undefined ? ` ${e.progress}%` : ''}`
-                      : ` · 中斷：${INTERRUPT_LABEL[e.reason ?? 'released']}`}
-                  </b>
-                  <time>{fmtTime(e.at)}</time>
-                  <p>{e.summary}</p>
-                  {e.next_steps && <p className="muted">接下來：{e.next_steps}</p>}
-                  {e.commit && (
-                    <p className="muted">
-                      commit <code>{e.commit}</code>
-                    </p>
-                  )}
-                </div>
-              </li>
-            ))}
+            {task.worklog.map((e) => {
+              const isLong = e.summary.length > 180 || e.summary.includes('\n');
+              const isOpen = !!expandedLogs[e.seq];
+              return (
+                <li key={e.seq} className={e.kind}>
+                  <i style={{ background: dot(e.worker_id) }} />
+                  <div>
+                    <b>
+                      {name(e.worker_id)}
+                      {e.kind === 'checkpoint'
+                        ? ` · ${e.auto ? '自動檢查點' : '檢查點'}${e.progress !== undefined ? ` ${e.progress}%` : ''}`
+                        : ` · 中斷：${INTERRUPT_LABEL[e.reason ?? 'released']}`}
+                    </b>
+                    <time>{fmtTime(e.at)}</time>
+                    {isLong && !isOpen ? (
+                      <p className="worklog-clamp">{e.summary}</p>
+                    ) : (
+                      <Markdown text={e.summary} className="worklog-md" />
+                    )}
+                    {isLong && (
+                      <button
+                        className="feed-more"
+                        onClick={() => setExpandedLogs((m) => ({ ...m, [e.seq]: !m[e.seq] }))}
+                      >
+                        {isOpen ? '收起' : '展開完整記錄'}
+                      </button>
+                    )}
+                    {e.next_steps && <p className="muted">接下來：{e.next_steps}</p>}
+                    {e.commit && (
+                      <p className="muted">
+                        commit <code>{e.commit}</code>
+                      </p>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
         </>
       )}
@@ -546,10 +817,11 @@ function ProjectSettings({ project: p, running }: { project: Project; running: n
 export function ListView() {
   const world = useWorld();
   const focus = useStore((s) => s.focus);
+  const hideDelivered = useStore((s) => s.hideDelivered);
   const selected = useStore((s) => s.selected);
   const set = useStore((s) => s.set);
   const [filter, setFilter] = useState<TaskState | 'all'>('all');
-  const projects = sortedProjects(world).filter((p) => focus === 'all' || p.id === focus);
+  const projects = visibleProjects(world, hideDelivered, focus).filter((p) => focus === 'all' || p.id === focus);
   const workers = Object.values(world.workers).sort((a, b) => a.registered_at - b.registered_at || a.id.localeCompare(b.id));
   const name = (id: string | null) => workers.find((w) => w.id === id)?.name ?? id ?? '';
   const users = useStore((s) => s.users);
@@ -630,13 +902,13 @@ export function ListView() {
                       <td className="num">{t.progress > 0 ? `${t.progress}%` : '—'}</td>
                       <td className="muted">{t.deps.map((d) => world.tasks[d]?.title ?? d).join('、') || '—'}</td>
                       <td className="num">{t.attempt}</td>
-                      <td>
+                      <td title={t.result ? briefResultSummary(t.result, 200) : undefined}>
                         {t.result?.pr_url ? (
                           <a href={t.result.pr_url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
                             PR #{t.result.pr_url.split('/').pop()}
                           </a>
                         ) : t.result ? (
-                          '已回報'
+                          <span className="list-brief">{briefResultSummary(t.result, 32) || '已回報'}</span>
                         ) : (
                           '—'
                         )}

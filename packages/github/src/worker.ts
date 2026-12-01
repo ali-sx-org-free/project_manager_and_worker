@@ -1,4 +1,12 @@
-import type { InterruptReason, ResumeContext, Review } from '@agent-pm/core';
+import {
+  formatResultMarkdown,
+  hasResultContent,
+  normalizeResultInput,
+  type InterruptReason,
+  type ResumeContext,
+  type Review,
+  type TaskResultInput,
+} from '@agent-pm/core';
 import {
   branchOf,
   deriveTask,
@@ -458,25 +466,42 @@ export class WorkerOps {
     await this.updateRoster({ current_task: null }).catch(() => undefined);
   }
 
-  async submit(r: { summary: string; pr_url?: string; open_pr?: boolean }): Promise<{ task: number; pr_url: string | null; pr_created: boolean; pr_error?: string; url: string }> {
-    if (!r.summary?.trim()) throw new Error('交付需要 --summary：做了什麼、怎麼驗證、對照驗收標準的結果');
+  async submit(
+    r: TaskResultInput & { open_pr?: boolean },
+  ): Promise<{ task: number; pr_url: string | null; pr_created: boolean; pr_error?: string; url: string }> {
+    const norm = normalizeResultInput(r);
+    if (!hasResultContent(norm)) {
+      throw new Error('交付需要說明內容：請填 --tldr / --highlight / --summary（或 -f delivery.json / --summary-file）');
+    }
+    const rendered = formatResultMarkdown(norm);
     const s = this.requireHeld();
     await this.writeLock(s, 'submitted');
-    let pr = r.pr_url || (await this.findPr(s));
+    let pr = norm.pr_url || (await this.findPr(s));
     let created = false;
     let prError: string | undefined;
     if (!pr && r.open_pr !== false) {
       // 還沒有 PR：用任務分支開一個（不寫代碼的任務沒有分支，開不了就算了）
-      const o = await this.openPr(s, r.summary.trim());
+      const o = await this.openPr(s, rendered);
       pr = o.url;
       created = !!o.url;
       prError = o.error;
     }
-    const meta: SubmittedMeta = { kind: 'submitted', attempt: s.attempt, worker: this.me.id, summary: r.summary.trim(), pr_url: pr ?? undefined, at: this.hub.now() };
+    const meta: SubmittedMeta = {
+      kind: 'submitted',
+      attempt: s.attempt,
+      worker: this.me.id,
+      summary: norm.summary,
+      ...(norm.tldr ? { tldr: norm.tldr } : {}),
+      ...(norm.manual_checks?.length ? { manual_checks: norm.manual_checks } : {}),
+      ...(norm.highlights?.length ? { highlights: norm.highlights } : {}),
+      ...(norm.details ? { details: norm.details } : {}),
+      pr_url: pr ?? undefined,
+      at: this.hub.now(),
+    };
     await this.hub.comment(
       s.task,
       meta as unknown as SubmittedMeta & Record<string, unknown>,
-      `**已交付，等待 review** · ${this.me.id}（第 ${s.attempt} 次領取）${pr ? `\n\nPR：${pr}` : ''}\n\n${r.summary.trim()}`,
+      `**已交付，等待 review** · ${this.me.id}（第 ${s.attempt} 次領取）${pr ? `\n\nPR：${pr}` : ''}\n\n${rendered}`,
     );
     const t = await this.hub.task(s.task);
     await this.hub.setStatus(t, 'in_review');

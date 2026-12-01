@@ -116,7 +116,16 @@ export function createServer(opts: ServerOptions) {
   app.post('/api/tasks/claim', (req, res) => res.json(api(req).claimTask(worker(req), req.body?.task_id || undefined)));
   app.post('/api/tasks/:id/heartbeat', (req, res) => res.json(api(req).heartbeat(worker(req), id(req))));
   app.post('/api/tasks/:id/submit', (req, res) =>
-    res.json(api(req).submitResult(worker(req), id(req), { summary: req.body?.summary ?? '', pr_url: req.body?.pr_url })),
+    res.json(
+      api(req).submitResult(worker(req), id(req), {
+        summary: req.body?.summary,
+        tldr: req.body?.tldr,
+        manual_checks: Array.isArray(req.body?.manual_checks) ? req.body.manual_checks : undefined,
+        highlights: Array.isArray(req.body?.highlights) ? req.body.highlights : undefined,
+        details: req.body?.details,
+        pr_url: req.body?.pr_url,
+      }),
+    ),
   );
   app.post('/api/tasks/:id/checkpoint', (req, res) =>
     res.json(
