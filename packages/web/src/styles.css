@@ -1489,6 +1489,74 @@ tbody tr:last-child td {
   background: #ffd98a;
   color: #1b1405;
 }
+
+/* ── 按下批准 / 退回 / 解除阻塞之後：處理中轉圈，完成後頂部固定一條結果 ── */
+.spin {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 2.4s;
+  }
+}
+/* 處理中的那顆按鈕不跟著變淡，別的按鈕照常變淡 */
+.actions button[aria-busy='true']:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.side .pending-hint {
+  margin: 0;
+  font-size: 12px;
+}
+.side .action-error {
+  margin: 0;
+}
+.side .decision-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.side .decision-bar.ok {
+  border: 1px solid rgba(61, 220, 151, 0.45);
+  background: rgba(61, 220, 151, 0.1);
+}
+.side .decision-bar.ok b {
+  color: var(--ok);
+}
+.side .decision-bar.back {
+  border: 1px solid rgba(255, 157, 77, 0.45);
+  background: rgba(255, 157, 77, 0.1);
+}
+.side .decision-bar.back b {
+  color: #ff9d4d;
+}
+.side .decision-bar .muted {
+  font-size: 12px;
+}
+.side .decision-bar ul {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
 @media (max-width: 760px) {
   .review-queue-btn {
     padding: 5px 8px;

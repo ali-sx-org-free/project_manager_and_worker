@@ -15,6 +15,7 @@ import {
   type Hub,
   type Plan,
   type PrStatus,
+  type ReviewResult,
   type WorkerMeta,
 } from '@agent-pm/github';
 
@@ -414,16 +415,19 @@ export class ConsoleServer {
     let m = p.match(/^\/api\/tasks\/(\d+)\/(review|unblock|revoke|cancel)$/);
     if (m && method === 'POST') {
       const n = id(m[1]);
+      let outcome: ReviewResult | undefined;
       if (m[2] === 'review') {
         const decision = body.decision === 'approve' ? 'approve' : body.decision === 'reject' ? 'reject' : null;
         if (!decision) throw new PmError('invalid', 'decision 要是 approve 或 reject');
         // 在管理端按按鈕的是人：帶 review:human 的任務也可以批准
-        await this.pm.review(n, decision, String(body.comment ?? ''), { human: true, merge: body.merge === false ? false : undefined });
+        outcome = await this.pm.review(n, decision, String(body.comment ?? ''), { human: true, merge: body.merge === false ? false : undefined });
       } else if (m[2] === 'unblock') await this.pm.unblock(n, String(body.note ?? ''));
       else if (m[2] === 'revoke') await this.pm.revoke(n, String(body.note ?? ''));
       else await this.pm.cancelTask(n, String(body.note ?? ''));
       await this.sync();
-      return this.snap!.tasks.find((t) => t.number === n) ?? { ok: true };
+      // review 額外帶上 PR 合併了沒、解鎖了哪些下游、項目交付了沒，網頁頂部的結果條用它
+      const task = this.snap!.tasks.find((t) => t.number === n);
+      return { ...(task ?? { ok: true }), ...(outcome ? { outcome } : {}) };
     }
     m = p.match(/^\/api\/projects\/(\d+)$/);
     if (m && method === 'PATCH') {

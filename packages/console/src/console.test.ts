@@ -72,8 +72,12 @@ test('管理端：網頁收到快照和事件，按鈕的操作寫回 hub', asyn
     body: JSON.stringify({ decision: 'approve', comment: '好' }),
   });
   assert.equal(r.status, 200, await r.clone().text());
-  const t = (await r.json()) as { state: string };
+  const t = (await r.json()) as { state: string; outcome?: { decision: string; merged: boolean; unlocked: number[]; delivered: boolean } };
   assert.equal(t.state, 'done');
+  // 一起回傳 apm 的結果，網頁頂部的結果條用它說明 PR 合併了沒、解鎖了哪些下游
+  assert.equal(t.outcome?.decision, 'approve');
+  assert.equal(typeof t.outcome?.merged, 'boolean');
+  assert.ok(Array.isArray(t.outcome?.unlocked));
   for (let i = 0; i < 30 && !msgs.some((m) => m.event?.type === 'review_approved'); i++) await new Promise((r) => setTimeout(r, 100));
   assert.ok(msgs.some((m) => m.event?.type === 'review_approved'));
   // 事件編號遞增
