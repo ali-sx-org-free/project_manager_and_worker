@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   briefResultSummary,
   extractStructuredResult,
@@ -15,6 +15,7 @@ import {
 import { backend } from '../backend.ts';
 import { fx, reviewQueue, sortedProjects, taskBefore, useRole, useStore, useWorld, visibleProjects, workerOrder, type World } from '../store.ts';
 import { EVENT_COLOR, STATE_META, WORKER_COLORS, fmtDateTime, fmtTime } from '../theme.ts';
+import { DecisionBar, outcomeLines, PENDING_LABEL, Spinner, type JustDone, type ReviewOutcome, type SideAction } from './DecisionBar.tsx';
 import { DeliveryCard } from './DeliveryCard.tsx';
 import { Markdown } from './Markdown.tsx';
 
@@ -561,7 +562,12 @@ export function SidePanel() {
   const set = useStore((s) => s.set);
   const [comment, setComment] = useState('');
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
+  // 正在等服務端回來的動作：按鈕寫「批准中…」並轉圈，其他按鈕一起鎖住
+  const [pending, setPending] = useState<SideAction | null>(null);
+  const busy = pending !== null;
+  // 剛在這裡做完的動作：側欄頂部的結果條用它，畫面同步到新狀態前按鈕也先鎖住
+  const [just, setJust] = useState<JustDone | null>(null);
+  const sideRef = useRef<HTMLElement>(null);
   const [expandedLogs, setExpandedLogs] = useState<Record<number, boolean>>({});
   // 「需要你手動確認」的勾選，換任務或 worker 重新交付時清空
   const [checked, setChecked] = useState<Record<number, boolean>>({});
@@ -570,6 +576,7 @@ export function SidePanel() {
   const [notice, setNotice] = useState<{ on: string; text: string } | null>(null);
   const role = useRole(selected ? world.tasks[selected]?.project_id : undefined);
   const submittedAt = selected ? world.tasks[selected]?.result?.submitted_at : undefined;
+  const selectedState = selected ? world.tasks[selected]?.state : undefined;
 
   useEffect(() => {
     // Esc 關閉側欄；正在輸入框裡打字時不關，免得寫了一半的 review 意見丟掉
@@ -590,7 +597,12 @@ export function SidePanel() {
     setComment('');
     setError('');
     setExpandedLogs({});
+    setJust(null);
   }, [selected]);
+  useEffect(() => {
+    // 畫面收到新狀態了：之後結果條只看任務本身，按鈕也不再為這次動作鎖住
+    if (just && !just.synced && just.taskId === selected && selectedState !== just.fromState) setJust({ ...just, synced: true });
+  }, [just, selected, selectedState]);
   useEffect(() => {
     setChecked({});
     setConfirmApprove(false);
@@ -628,15 +640,48 @@ export function SidePanel() {
   const unchecked = manualChecks.filter((_, i) => !checked[i]).length;
   /** 把勾選結果附在 review 意見後面，記進 hub。退回時只有勾過的才附（告訴 worker 哪些已經沒問題） */
   const reviewComment = (decision: 'approve' | 'reject') => reviewCommentWithChecks(comment, manualChecks, (i) => !!checked[i], decision);
-  /** review 成功後跳到隊列裡的下一個（沒有就留在原地看結果） */
+  const titleOf = (id: string) => world.tasks[id]?.title;
+  /** 這次動作送出了、但畫面還沒同步到新狀態：先鎖住按鈕，免得同一個任務被按兩次 */
+  const awaiting = just && just.taskId === task.id && !just.synced ? just : null;
+  const locked = busy || !!awaiting;
+  /** 按鈕上的字：處理中寫「…中」並轉圈；送出了但畫面還沒同步，寫「同步中」 */
+  const btnLabel = (kind: SideAction, normal: string) =>
+    pending === kind ? (
+      <>
+        <Spinner />
+        {PENDING_LABEL[kind]}
+      </>
+    ) : awaiting?.action === kind ? (
+      '已送出，畫面同步中…'
+    ) : (
+      normal
+    );
+  /** 做完之後留在原地：記下結果、把側欄捲回頂部，讓結果條在視線裡 */
+  const stayWithResult = (action: SideAction, fromState: TaskState, outcome?: ReviewOutcome) => {
+    // 等待期間已經切去看別的任務了：不要把結果條和捲動套到那個任務上
+    if (useStore.getState().selected !== task.id) return;
+    setJust({ taskId: task.id, action, fromState, synced: false, reviewer: '你', at: Date.now(), outcome });
+    sideRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  /** review 成功後跳到隊列裡的下一個（沒有就留在原地，頂部顯示結果） */
   const review = async (decision: 'approve' | 'reject') => {
     const rest = queue.filter((t) => t.id !== task.id);
     const next = rest[Math.max(0, queueAt)] ?? rest[0];
-    const ok = await act(() => backend.api!.review(task.id, { reviewer: '你', decision, comment: reviewComment(decision) }));
-    if (ok && next && !useStore.getState().replayIdx) {
-      setNotice({ on: next.id, text: `已${decision === 'approve' ? '批准' : '退回'}「${task.title}」。這是下一個待 review 的任務（還有 ${rest.length} 個）。` });
+    const fromState = task.state;
+    const res = await act(decision, () => backend.api!.review(task.id, { reviewer: '你', decision, comment: reviewComment(decision) }));
+    if (!res) return;
+    // 本機管理端會一起回傳 PR 合併了沒、解鎖了哪些下游；示範模式和舊的協調服務沒有
+    const outcome = (res.value as Task & { outcome?: ReviewOutcome }).outcome;
+    if (next && !useStore.getState().replayIdx) {
+      const extra = decision === 'approve' ? outcomeLines(outcome, titleOf) : [];
+      setNotice({
+        on: next.id,
+        text: `已${decision === 'approve' ? '批准' : '退回'}「${task.title}」${extra.length ? `（${extra.join('，')}）` : ''}。這是下一個待 review 的任務（還有 ${rest.length} 個）。`,
+      });
       set({ selected: next.id });
+      return;
     }
+    stayWithResult(decision, fromState, outcome);
   };
   const approve = () => {
     // 還有沒勾的項目：第一次按只提醒，再按一次才批准
@@ -646,23 +691,34 @@ export function SidePanel() {
     }
     void review('approve');
   };
+  const unblock = async () => {
+    const fromState = task.state;
+    if (await act('unblock', () => backend.api!.unblock(task.id, '你'))) stayWithResult('unblock', fromState);
+  };
 
-  const act = async (fn: () => Promise<unknown>): Promise<boolean> => {
-    if (!backend.api) return false;
-    setBusy(true);
+  /** 送出一個動作。成功回傳 { value }，失敗回傳 null（錯誤顯示在按鈕上方） */
+  const act = async <T,>(kind: SideAction, fn: () => Promise<T>): Promise<{ value: T } | null> => {
+    if (!backend.api) return null;
+    setPending(kind);
     setError('');
     setNotice(null);
     try {
-      await fn();
+      const value = await fn();
       setComment('');
-      return true;
+      return { value };
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      return false;
+      return null;
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   };
+  const errorLine = error && (
+    <p className="warn action-error" role="alert">
+      沒有成功：{error}
+    </p>
+  );
+  const pendingHint = busy && <p className="muted pending-hint">處理中，完成後側欄頂部會顯示結果</p>;
 
   const reviewActions = (
     <>
@@ -680,35 +736,41 @@ export function SidePanel() {
             onChange={(e) => setComment(e.target.value)}
             rows={2}
           />
+          {errorLine}
           <div className="row">
-            <button className={`approve ${confirmApprove ? 'confirm' : ''}`} disabled={busy} onClick={approve}>
-              {confirmApprove ? `還有 ${unchecked} 項沒確認，仍然批准` : unchecked ? `批准（${unchecked} 項未確認）` : '批准'}
+            <button className={`approve ${confirmApprove ? 'confirm' : ''}`} disabled={locked} aria-busy={pending === 'approve'} onClick={approve}>
+              {btnLabel('approve', confirmApprove ? `還有 ${unchecked} 項沒確認，仍然批准` : unchecked ? `批准（${unchecked} 項未確認）` : '批准')}
             </button>
             <button
               className="reject"
-              disabled={busy || !comment.trim()}
+              disabled={locked || !comment.trim()}
+              aria-busy={pending === 'reject'}
               title={comment.trim() ? undefined : '先在上面寫退回原因'}
               onClick={() => void review('reject')}
             >
-              退回
+              {btnLabel('reject', '退回')}
             </button>
           </div>
-          {confirmApprove && <p className="warn">「需要你手動確認」還有 {unchecked} 項沒勾。批准後，勾選結果會一起記在 review 記錄裡。</p>}
+          {pendingHint}
+          {confirmApprove && !busy && <p className="warn">「需要你手動確認」還有 {unchecked} 項沒勾。批准後，勾選結果會一起記在 review 記錄裡。</p>}
         </div>
       )}
       {!replaying && canManage && task.state === 'blocked' && (
         <div className="actions">
-          <button className="approve" disabled={busy} onClick={() => act(() => backend.api!.unblock(task.id, '你'))}>
-            解除阻塞，放回任務池
+          {errorLine}
+          <button className="approve" disabled={locked} aria-busy={pending === 'unblock'} onClick={() => void unblock()}>
+            {btnLabel('unblock', '解除阻塞，放回任務池')}
           </button>
+          {pendingHint}
         </div>
       )}
-      {error && <p className="warn">{error}</p>}
+      {/* 送出時任務剛好被別人改了狀態，上面的按鈕都不在了：錯誤原因還是要看得到 */}
+      {!(canManage && !replaying && (task.state === 'in_review' || task.state === 'blocked')) && errorLine}
     </>
   );
 
   return (
-    <aside className="side" aria-label="任務詳情">
+    <aside className="side" aria-label="任務詳情" ref={sideRef}>
       <header>
         <StatePill state={task.state} />
         <div className="side-head-actions">
@@ -738,6 +800,7 @@ export function SidePanel() {
         </nav>
       )}
       {notice?.on === task.id && <p className="notice">{notice.text}</p>}
+      <DecisionBar task={task} just={just} titleOf={titleOf} />
       <h2>{task.title}</h2>
       <p className="muted">
         {project?.title} · <code>{task.project_key}/{task.key}</code>
